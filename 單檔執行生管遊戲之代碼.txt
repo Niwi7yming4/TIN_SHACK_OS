@@ -1,0 +1,1412 @@
+import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import { 
+  Terminal, AlertTriangle, Coffee, Cat, Activity, DollarSign, Package, Zap, 
+  ShieldAlert, Cpu, Moon, BarChart2, CheckSquare, Inbox, Radio, Users, 
+  Handshake, CornerUpLeft, CornerUpRight, ArrowUpCircle, Clock, Book, 
+  ChevronLeft, ChevronRight, X, Play, FastForward, Settings, ArrowRight,
+  Monitor, Truck, TrendingUp, Sliders, Box, HardHat, FileText, Wrench
+} from 'lucide-react';
+
+/* =======================================================================
+   1. AUDIO ENGINE
+======================================================================= */
+let audioCtx = null;
+const playTone = (freq = 440, type = 'square', duration = 0.1, vol = 0.05, slideFreq = null) => {
+  try {
+    if (typeof window !== 'undefined' && !audioCtx) {
+      const AudioContext = window.AudioContext || window.webkitAudioContext;
+      if (AudioContext) audioCtx = new AudioContext();
+    }
+    if (!audioCtx) return;
+    if (audioCtx.state === 'suspended') audioCtx.resume().catch(() => {});
+    const osc = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
+    osc.type = type;
+    osc.frequency.setValueAtTime(freq, audioCtx.currentTime);
+    if (slideFreq) osc.frequency.exponentialRampToValueAtTime(slideFreq, audioCtx.currentTime + duration);
+    osc.connect(gain);
+    gain.connect(audioCtx.destination);
+    gain.gain.setValueAtTime(vol, audioCtx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + duration);
+    osc.start();
+    osc.stop(audioCtx.currentTime + duration);
+  } catch (err) {}
+};
+
+const sfx = {
+  click: () => playTone(800, 'sine', 0.05, 0.03),
+  hover: () => playTone(400, 'sine', 0.02, 0.01),
+  success: () => { playTone(600, 'square', 0.1, 0.03); setTimeout(() => playTone(800, 'square', 0.2, 0.03), 100); },
+  error: () => playTone(150, 'sawtooth', 0.4, 0.05, 100),
+  warning: () => { playTone(300, 'square', 0.2, 0.04); setTimeout(() => playTone(250, 'square', 0.4, 0.04), 200); },
+  cat: () => playTone(900, 'triangle', 0.3, 0.02, 1200),
+  collect: () => { playTone(1200, 'sine', 0.1, 0.03); setTimeout(() => playTone(1500, 'sine', 0.2, 0.03), 100); setTimeout(() => playTone(2000, 'sine', 0.3, 0.03), 200); },
+  page: () => playTone(200, 'triangle', 0.1, 0.02, 150),
+  swipeLeft: () => playTone(300, 'triangle', 0.15, 0.03, 200),
+  swipeRight: () => playTone(500, 'triangle', 0.15, 0.03, 600),
+  swipeUp: () => playTone(700, 'sine', 0.2, 0.03, 1000),
+  radioTune: () => playTone(1200, 'sawtooth', 0.1, 0.01, 800),
+  typewriter: () => playTone(600, 'square', 0.02, 0.01)
+};
+
+/* =======================================================================
+   2. DATA DICTIONARIES
+======================================================================= */
+const ENDINGS = {
+  'E_BANKRUPT': { title: '敗犬的咆哮', desc: '現金流斷裂，工廠倒閉。銀行查封了你的鐵皮屋，你只能回去看104。', type: 'bad' },
+  'E_STRESS': { title: '精神崩潰', desc: '壓力破表，大腦當機。你決定辭職去夜市賣香腸。據說生意不錯。', type: 'bad' },
+  'E_TRUST': { title: '信用破產', desc: '客戶信任歸零，再也沒有訂單進來。工廠長滿了雜草，機器生鏽。', type: 'bad' },
+  'E_MORALE': { title: '全員逃走中', desc: '士氣崩潰，阿財伯帶頭集體辭職，剩下你一個人面對冰冷的機台。', type: 'bad' },
+  'V_SURVIVOR': { title: '鐵皮屋生存者', desc: '成功撐過嚴酷的 60 天！你成了名符其實的生管大師。老闆請你吃了一碗滷肉飯。', type: 'good' },
+  'V_CAT_REPAY': { title: '貓的報恩', desc: '餵貓無數次後，黑貓奇蹟似地叼回被風吹走的關鍵合約，拯救了工廠。', type: 'good' },
+  'V_DLC_MASTER': { title: '黑科技教父', desc: '完美通過可靠度查廠與極端氣候試煉。你把傳產做成了高科技產業。', type: 'good' }
+};
+
+const TRAITS = [
+  { id: 't1', name: '大 I 人 (預設)', desc: '極度內向的標準生管。初始社交能量 100，各項數值均衡。', stats: { e:100, maxE:100, stress:10, cash:300000, trust:50, morale:50, dlc:false } },
+  { id: 't2', name: '人狠話不多', desc: '社交能量消耗 -30%，但客戶信任極低。適合數據冷酷流。', stats: { e:80, maxE:80, stress:5, cash:250000, trust:20, morale:50, eCostMult: 0.7, dlc:false } },
+  { id: 't3', name: '阿財的乾兒子', desc: '士氣極高，OEE初始+10%，容易被業務欺負，信任低。', stats: { e:90, maxE:90, stress:10, cash:280000, trust:30, morale:80, startP:10, dlc:false } },
+  { id: 't4', name: '貓語者', desc: '開局自帶 10 個貓罐頭。隨時可以嚕貓回血。', stats: { e:100, maxE:100, stress:0, cash:200000, trust:50, morale:50, startCans:10, dlc:false } },
+  { id: 't5', name: '富二代接班', desc: '開局現金翻倍，但士氣極低，老師傅看不起你。', stats: { e:100, maxE:100, stress:20, cash:600000, trust:50, morale:20, dlc:false } },
+  { id: 't6', name: '大數據信徒', desc: '解鎖【黑科技教父DLC】。可靠度計算機隨身攜帶。', stats: { e:120, maxE:120, stress:10, cash:350000, trust:60, morale:40, dlc:true } }
+];
+
+const KNOWLEDGE_BASE = {
+  "生產系統": { title: "生產系統 (IPO Model)", category: "系統總論", rarity: "common", translate: "把原料跟工時丟進去，把產品跟利潤吐出來的機器。", story: "阿泰師常說：『不要只看眼前的機台，要看整個系統。輸入如果是一坨大便，轉換過程再厲害，輸出的還是包裝精美的大便。』", formula: "系統 = 輸入(Input) → 轉換(Process) → 輸出(Output)", vars: "人、機、料、法、環", calc: (s) => `你現在的系統輸入是現金 $${s.cash.toLocaleString()}，你的目標是透過轉換過程讓它變多。` },
+  "供應鏈": { title: "供應鏈 (Supply Chain)", category: "系統總論", rarity: "common", translate: "從泥土裡的礦石，到客人手上的產品，中間牽著的一條看不見的繩子。", story: "『供應商延遲不是意外，是日常。』阿泰師點著菸說，『供應鏈就是一群互相依賴又互相傷害的人，生管就是那個負責協調大家不要打起來的里長伯。』", formula: "供應商 → 運輸 → 製造廠 → 運輸 → 客戶", vars: "還包含金流、資訊流", calc: (s) => `五金行老闆娘是你的上游，郭董是你的下游。你卡在中間，這就是夾縫。` },
+  "製造程序": { title: "製造程序 (Routing)", category: "系統總論", rarity: "common", translate: "原料變身的闖關遊戲。順序不對，東西就毀了。", story: "工廠裡最怕菜鳥亂插隊。阿泰師說過：『沖壓還沒做完你拿去組裝？你是要組裝空氣喔？』程序的順序是不可違逆的物理法則。", formula: "加工 → 組裝 → 測試 → 包裝", vars: "各站點會有自己的產能限制", calc: (s) => `目前你的廠內有成品 ${s.inv.fg} 件，它們都已經順利走完了所有製造程序。` },
+  "需求型態": { title: "需求型態 (Demand Pattern)", category: "預測與規劃", rarity: "common", translate: "客戶的胃口。有時候平穩，有時候跟著季節發瘋，有時候純粹是神經病。", story: "『你看那折線圖抖成那樣，那就是業務志明昨天晚上喝醉亂答應的單。』阿泰師指著螢幕說，『分清楚什麼是趨勢，什麼是雜訊，你才不會被牽著鼻子走。』", formula: "需求 = 趨勢 + 季節性 + 週期 + 隨機波動", vars: "拆解時間序列", calc: (s) => `你的現金流波動也像需求一樣。昨天你賺了錢，明天可能因為買原物料又掉下來。` },
+  "移動平均": { title: "移動平均 (Moving Average)", category: "預測與規劃", rarity: "common", translate: "用過去的平均猜未來。期數越少越神經質，期數越多越像樹懶。", story: "以前我遇到急單就跟著急，產線天天換線。後來我懂了移動平均，把波動拉平，阿財伯才沒有拿扳手打我。預測永遠是錯的，但總比瞎猜好。", formula: "MA = (D_t + D_t-1 + ... + D_t-n+1) / n", vars: "n為期數，越大越平滑", calc: (s) => `如果你把 n 設為 6 個月，當旺季來臨時，你的預測會完全跟不上，導致嚴重缺貨。` },
+  "產能策略": { title: "產能策略 (Capacity Strategy)", category: "預測與規劃", rarity: "rare", translate: "你要天天加班跟著單子跑，還是平平穩穩做庫存？", story: "金融海嘯那年，我用固定產能策略，結果需求瞬間腰斬，成品堆到天花板，差點倒閉。從此我懂了，沒有最好的策略，只有最適合當下的混合策略。", formula: "追逐(Chase) vs. 平滑(Level) vs. 混合(Mixed)", vars: "權衡聘僱/庫存/缺貨成本", calc: (s) => `當士氣降到 ${s.morale}，如果你再用『追逐策略』瘋狂叫大家加班，阿財伯絕對罷工。` },
+  "模型限制": { title: "模型限制 (Model Constraints)", category: "預測與規劃", rarity: "rare", translate: "所有美好的公式，到了現場都會被現實打一巴掌。", story: "公式假設前置時間永遠是 5 天，結果颱風一來，物流卡了 8 天。公式瞎了，但你不能瞎。生管的價值，就在於處理這些公式算不到的『黑天鵝』。", formula: "Garbage In, Garbage Out", vars: "假設永遠與現實有落差", calc: (s) => `你的信任度是 ${s.trust}。這不是公式算出來的，這是你一次次在夾縫中幫客戶擦屁股換來的。` },
+  "服務水準": { title: "服務水準 (Service Level)", category: "績效與控制", rarity: "common", translate: "滿足客戶不被罵的機率。要達到 100%，你要付出天文數字的代價。", story: "年輕時我想追求 100% 滿足率，結果倉庫堆滿了料。後來老闆指著財報問我：『你是來做生意的，還是來開博物館的？』", formula: "SL = 1 - (缺貨次數 / 總需求次數)", vars: "通常設定在 90% ~ 95%", calc: (s) => `你現在的安全庫存是 ${s.inv.safetyStock}。如果為了 99% 的水準把它拉到最高，你的現金 ${s.cash} 很快就會燒光。` },
+  "存貨週轉率": { title: "存貨週轉率 (Inventory Turnover)", category: "績效與控制", rarity: "common", translate: "你的料在倉庫裡待了多久才換成錢。轉得越快，老闆越愛。", story: "庫存就像生鮮食品，放久了會壞、會貶值、會佔位子。提高週轉率，就是把壓在倉庫裡的死錢變成活水。", formula: "週轉率 = 銷貨成本 / 平均存貨金額", vars: "越高代表資金運用越有效率", calc: (s) => `你現在有原料 ${s.inv.raw}，成品 ${s.inv.fg}。努力把它們賣出去吧，別讓它們積灰塵。` },
+  "EOQ": { title: "經濟訂購量 (EOQ)", category: "庫存管理", rarity: "common", translate: "一次買多少最省錢。買太多蚊子繳房租，買太少運費咬死你。", story: "那天晚上我在廁所推導出這公式，才發現我多買了 60% 的料，每天都在付利息給空氣。", formula: "EOQ = √(2DS/H)", vars: "D:年需求, S:訂購成本, H:持有成本", calc: (s) => `假設日耗用1200，S=5000, H=2，最佳訂購量 EOQ 約 ${Math.round(Math.sqrt(2 * 1200 * 300 * 5000 / 2))}。` },
+  "ATP": { title: "可承諾量 (ATP)", category: "排程管理", rarity: "common", translate: "你有多少『閒產能』可以答應客戶。沒算這個就接單，是在賣身。", story: "志明最愛用郭董壓我。我學會 ATP 後，每次他衝過來，我直接甩報表打臉，他現在看到我都繞道。", formula: "ATP = 現有庫存 + 計畫產出 - 已承諾訂單", vars: "嚴禁透支", calc: (s) => `手上有成品 ${s.inv.fg}。如果志明要 5000，你的 ATP 是 ${s.inv.fg - 5000}，負數就是找死。` },
+  "OEE": { title: "設備綜合效率 (OEE)", category: "現場管理", rarity: "common", translate: "機台的健康檢查。數字高代表在賺錢，數字低代表在喘氣。", story: "老闆只看產出。有次阿財伯硬催機台，產出多但良率五成，我用 OEE 算給老闆看，這根本是燒錢做廢品。", formula: "OEE = 可用率(A) × 表現指數(P) × 良率(Q)", vars: "相乘效應，錯一個全盤皆輸", calc: (s) => `目前 OEE 是 ${Math.max(0, Math.round((s.oee.a * s.oee.p * s.oee.q)/10000))}%。阿財伯的表現是 ${s.oee.p}%。` },
+  "安全庫存": { title: "安全庫存 (Safety Stock)", category: "庫存管理", rarity: "rare", translate: "應付『在路上了』跟『明天就要』的緩衝海綿。", story: "以前覺得是浪費錢。直到颱風斷料停線三天，違約金夠我買十年安全庫存。從此把它當保險費繳。", formula: "SS = Z × √(L×σd² + D²×σL²)", vars: "保護你不被變異殺死", calc: (s) => `設定安全庫存位準 ${s.inv.safetyStock}，每天吃掉 $${s.inv.safetyStock * 2} 持有成本。` },
+  "強森法則": { title: "強森法則 (Johnson's Rule)", category: "排程管理", rarity: "rare", translate: "排隊的藝術。能把兩台機器的總完工時間縮到最短。", story: "現場最怕機器互相等。我用這招幫阿財伯排單，他當天提早一小時下班，從此叫我大師。", formula: "時間短的往前排(若在機台1)，往後排(若在機台2)", vars: "最小化 Makespan", calc: (s) => `當士氣低落 (${s.morale}) 時，用這招可以減少現場混亂，是不用花錢的魔法。` },
+  "標準化與互換性": { title: "標準化與互換性", category: "戰略與演進", rarity: "common", translate: "零件規格統一，壞了隨時能換，不用重新手工打造。", story: "『當你遇到阿財伯說「這個用手工調一下就好」，你要知道：每一次手調，都在破壞標準化，都在侵蝕你的生產力。』", formula: "無", vars: "公差、規格化", calc: (s) => `現在的 OEE (${Math.max(0, Math.round((s.oee.a*s.oee.p*s.oee.q)/10000))}%)，全靠機台與零件的標準化撐著。` },
+  "柏拉圖法則": { title: "柏拉圖法則 (80/20 Rule)", category: "戰略與演進", rarity: "common", translate: "80%的麻煩來自20%的原因。把力氣花在刀口上。", story: "『我在撿芝麻，卻讓西瓜掉地上。優先順序不是把事情做完，而是把對的事情先做。』", formula: "重點管理", vars: "關鍵少數", calc: (s) => `如果士氣掉到 ${s.morale}，找出最大的抱怨源頭解決它，比發100個便當有用。` },
+  "外部環境分析": { title: "外部環境分析 (PEST)", category: "戰略與演進", rarity: "rare", translate: "看懂外面的天氣，才知道今天要不要帶傘。", story: "『法規一改，你的產品可能明天就不能出貨；貿易戰一打，你的關鍵原料可能卡在海關。你不能控制，但你必須看見。』", formula: "PEST / 五力", vars: "政、經、社、科", calc: (s) => `現金 ${s.cash} 就是你抵禦外部風暴的糧草。` },
+  "SWOT分析": { title: "SWOT 分析", category: "戰略與演進", rarity: "common", translate: "認清自己的底牌，看看牌桌上的局勢。", story: "『外面的機會和威脅，加上你自己的優勢和劣勢，合起來就是你的戰略起點。很簡單，但大部分工廠從來不做。』", formula: "S+W (內部) × O+T (外部)", vars: "交叉分析", calc: (s) => `信任度 ${s.trust} 是你的優勢(S)，壓力 ${s.stress} 是你的劣勢(W)。` },
+  "競爭策略": { title: "競爭策略", category: "戰略與演進", rarity: "rare", translate: "決定你要當哪種人。不能什麼都想抓。", story: "『選低成本，就不要接小批量客製單；選精品，就不要跟人家拼價格。不可能同時當三種人。』", formula: "低成本 vs 差異化 vs 集中化", vars: "波特一般策略", calc: (s) => `目前的現金 ${s.cash} 決定了你有多少資本去堅持你的策略。` },
+  "精實生產導論": { title: "精實生產 (Lean)", category: "戰略與演進", rarity: "legendary", translate: "用更少做更多，把不生錢的東西全砍了。", story: "『只在你需要的時候，做你需要的量。消除浪費，這就是豐田教給全世界的課。』", formula: "消除七大浪費", vars: "搬運、等待、過量...", calc: (s) => `存貨 ${s.inv.fg} 如果賣不掉，在精實眼裡就是最大的浪費。` },
+  "韋伯分佈": { title: "韋伯分佈 (Weibull)", category: "黑科技 DLC", rarity: "legendary", translate: "算零件什麼時候死的算命術。β<1早夭，β>1老化。", story: "這是我在晶圓廠的飯碗。搞懂這個，就能保證這批貨多久不壞。這才叫黑科技。", formula: "F(t) = 1 - exp(-(t/η)^β)", vars: "β:形狀參數, η:尺度參數", calc: (s) => `有 DLC 的話，把 β 拉到 2.0，看看『磨耗期』機率飆升的恐怖曲線。` },
+  "浴缸曲線": { title: "浴缸曲線 (Bathtub Curve)", category: "黑科技 DLC", rarity: "legendary", translate: "剛出生容易死，中年穩定，老了全身病。", story: "品保最愛問。如果沒經過 Burn-in 篩掉早夭期，到了客戶手上就是災難。", formula: "λ(t) = 早夭期 + 隨機期 + 磨耗期", vars: "失效率變化", calc: (s) => `不要把早夭殘次品出貨，那會讓信任度 (${s.trust}) 瞬間歸零。` }
+};
+
+const CARD_LIBRARY = [
+  { id: 'c1', title: '【急單風暴】業務志明', desc: '「郭董要5000顆特規，明天交！全停掉插單！ATP還有剩吧？」', icon: <Zap size={32} className="text-yellow-500"/>, timeLimit: 20,
+    left: { label: '拒絕插單', action: (s) => ({ trust: s.trust - 15, morale: s.morale + 10, radioMsg: '剛才有生管用 ATP 打臉業務，保住了產線。' }) },
+    right: { label: '全力插單', action: (s) => ({ cash: s.cash + 60000, trust: s.trust + 20, morale: s.morale - 25, oee: {...s.oee, a: s.oee.a - 20}, radioMsg: '為了急單大改線，現場罵聲蓋過機台聲了。' }) },
+    up: { label: '外包 (耗能30)', reqE: 30, action: (s) => ({ energy: s.energy - 30, cash: s.cash + 30000, trust: s.trust + 10, radioMsg: '用外包成本分析說服客戶，有錢賺又不太痛。' }) } },
+  { id: 'c2', title: '【訂單取消】業務志明', desc: '「拍謝，昨天那單客戶不要了。料已經叫了？隨便你想辦法。」', icon: <Inbox size={32} className="text-gray-500"/>, timeLimit: 15,
+    left: { label: '硬吞庫存', action: (s) => ({ cash: s.cash - 20000, inv: {...s.inv, raw: s.inv.raw + 3000}, morale: s.morale - 5, radioMsg: '倉庫又多了一堆呆滯料，存貨週轉率在哭泣。' }) },
+    right: { label: '跟供應商退貨', action: (s) => ({ trust: s.trust - 10, energy: s.energy - 10, radioMsg: '供應商被退貨氣炸了，這就是供應鏈的長鞭效應。' }) },
+    up: { label: '逼業務轉賣 (耗能40)', reqE: 40, action: (s) => ({ energy: s.energy - 40, cash: s.cash + 10000, morale: s.morale + 5, radioMsg: '生管發威！逼業務把死料推銷給別的客戶。' }) } },
+  { id: 'c3', title: '【罷工危機】阿財伯', desc: '「三號機怪怪的，公差跑掉。我今天沒FU，先停機。」(瓶頸站)', icon: <AlertTriangle size={32} className="text-orange-500"/>, timeLimit: 15,
+    left: { label: 'SOP懲處', action: (s) => ({ morale: s.morale - 30, oee: {...s.oee, p: s.oee.p - 25}, radioMsg: '現在的少年仔只會拿 SOP 壓人，不懂機器脾氣！' }) },
+    right: { label: '買維士比 (-$5k)', action: (s) => ({ cash: s.cash - 5000, morale: s.morale + 15, oee: {...s.oee, p: s.oee.p + 20}, radioMsg: '工廠的液體黃金：維士比。有時比 ERP 還管用。' }) },
+    up: { label: '強森排程 (耗能20)', reqE: 20, action: (s) => ({ energy: s.energy - 20, oee: {...s.oee, p: s.oee.p + 5}, radioMsg: '巧妙轉移瓶頸工單，強森法則發揮奇效！' }) } },
+  { id: 'c4', title: '【新手操作】菜鳥學徒', desc: '「那個...我不小心把參數設錯，這批貨好像報廢了...」', icon: <HardHat size={32} className="text-red-400"/>, timeLimit: 20,
+    left: { label: '臭罵一頓', action: (s) => ({ morale: s.morale - 15, oee: {...s.oee, q: s.oee.q - 10}, radioMsg: '罵人解決不了問題，只會讓新手更緊張，良率 OEE 繼續跌。' }) },
+    right: { label: '默默報廢 (-$2萬)', action: (s) => ({ cash: s.cash - 20000, morale: s.morale + 5, radioMsg: '吞下報廢成本，這是培養新人的學費。' }) },
+    up: null },
+  { id: 'c5', title: '【機台冒煙】保養課', desc: '「平常不給我時間做預防保養，現在主軸馬達燒了啦！」', icon: <Wrench size={32} className="text-gray-400"/>, timeLimit: 20,
+    left: { label: '大修停工三天', action: (s) => ({ oee: {...s.oee, a: s.oee.a - 40}, cash: s.cash - 30000, trust: s.trust - 10, radioMsg: '可用率 (Availability) 暴跌！平常不保養的下場。' }) },
+    right: { label: '緊急叫修 (-$10萬)', action: (s) => ({ cash: s.cash - 100000, oee: {...s.oee, a: s.oee.a - 10}, radioMsg: '花大錢買時間。但原廠工程師的加班費真貴。' }) },
+    up: null },
+  { id: 'c6', title: '【斷鏈邊緣】五金行老闆娘', desc: '「喂？那個料喔？在路上了啦！塞車啦！明天才到喔！」', icon: <Package size={32} className="text-amber-500"/>, timeLimit: 25,
+    left: { label: '被動等待', action: (s) => ({ oee: {...s.oee, a: s.oee.a - 30}, trust: s.trust - 15, radioMsg: '「在路上了」。不知多少工人因為斷料正在折紙飛機。' }) },
+    right: { label: '高價現貨 (-$8萬)', action: (s) => ({ cash: s.cash - 80000, inv: {...s.inv, raw: s.inv.raw + 2000}, radioMsg: '為了不斷線買高價現貨。不懂 EOQ 的代價。' }) },
+    up: { label: '動用安全庫存', reqState: (s) => s.inv.safetyStock >= 1000, action: (s) => ({ inv: {...s.inv, safetyStock: s.inv.safetyStock - 1000}, radioMsg: '安全庫存發揮作用了！養兵千日，用在一時。' }) } },
+  { id: 'c7', title: '【原物料暴漲】採購老王', desc: '「銅價大漲！供應商說下個月成本要調高 30%，要不要趁現在多囤一點？」', icon: <TrendingUp size={32} className="text-red-500"/>, timeLimit: 20,
+    left: { label: '照舊買', action: (s) => ({ cash: s.cash - 40000, radioMsg: '沒做動作，下個月默默承受成本上漲的痛。' }) },
+    right: { label: '狂囤貨 (-$15萬)', action: (s) => ({ cash: s.cash - 150000, inv: {...s.inv, raw: s.inv.raw + 10000}, radioMsg: '把現金全換成原料了，存貨週轉率瞬間降到冰點。' }) },
+    up: { label: '重算 EOQ (耗能30)', reqE: 30, action: (s) => ({ energy: s.energy - 30, inv: {...s.inv, raw: s.inv.raw + 3000}, cash: s.cash - 40000, radioMsg: '冷靜重算 EOQ，找到成本與風險的最佳平衡點。' }) } },
+  { id: 'c8', title: '【銀行的關心】林專員', desc: '「老闆您好，最近看貴司現金流有點緊，需要辦理紓困貸款嗎？」', icon: <DollarSign size={32} className="text-green-500"/>, timeLimit: 30,
+    left: { label: '不需要 (硬撐)', action: (s) => ({ stress: s.stress + 10, radioMsg: '不借錢是骨氣，但在傳產，有時候現金為王啊。' }) },
+    right: { label: '借款 (+$20萬)', action: (s) => ({ cash: s.cash + 200000, trust: s.trust - 10, oee: {...s.oee, p: s.oee.p - 10}, radioMsg: '借了高利貸款，現在為了還債機台轉得比風扇還快。' }) },
+    up: null },
+  { id: 'c9', title: '【突擊查廠】客戶品保', desc: '「發現上一批貨有瑕疵，你們 OEE 報表是不是有造假？給我交代！」', icon: <Activity size={32} className="text-red-500"/>, timeLimit: 20,
+    left: { label: '硬凹過關', action: (s) => {
+        if(Math.random() > 0.5) return { trust: s.trust - 30, radioMsg: '硬凹失敗！品保不是省油的燈，信任度崩盤。' };
+        return { trust: s.trust + 5, radioMsg: '竟然硬凹成功了？阿聲哥佩服你的厚臉皮。' };
+      }
+    },
+    right: { label: '塞紅包 (-$5萬)', action: (s) => ({ cash: s.cash - 50000, morale: s.morale - 20, radioMsg: '用錢解決問題，但現場師傅看在眼裡，士氣大受打擊。' }) },
+    up: { label: '攤出 OEE 數據 (耗能40)', reqE: 40, action: (s) => ({ energy: s.energy - 40, trust: s.trust + 20, morale: s.morale + 10, radioMsg: '完美的 OEE 報表是最好的防禦！品保心服口服。' }) } },
+  { id: 'c10', title: '【蟑螂入侵】', desc: '「廠房出現大蟑螂！阿財伯嚇到跳到機台上，產線停擺啦！」', icon: <Box size={32} className="text-purple-500"/>, timeLimit: 10,
+    left: { label: '自己打 (壓力+20)', action: (s) => ({ stress: s.stress + 20, oee: {...s.oee, p: s.oee.p - 5}, radioMsg: '生管連蟑螂都要自己打，真是悲哀。' }) },
+    right: { label: '叫外包消毒 (-$1萬)', action: (s) => ({ cash: s.cash - 10000, morale: s.morale + 5, radioMsg: '花錢消災，大家鬆了一口氣。' }) },
+    up: { label: '放黑貓！', reqState: (s) => s.cans > 0, action: (s) => ({ cans: s.cans - 1, morale: s.morale + 10, radioMsg: '黑貓出動秒殺蟑螂！廠貓就是我們最強的守護神。' }) } }
+];
+
+const DLC_CARDS = [
+  { id: 'dlc1', title: '【DLC】極地氣候大單', desc: '「客戶要求將散熱模組賣到北歐！但我們只有常溫壽命數據，怎麼辦？」', icon: <Cpu size={32} className="text-cyan-500 animate-pulse"/>, timeLimit: 40,
+    left: { label: '誠實退單', action: (s) => ({ trust: s.trust + 10, cash: s.cash - 50000, radioMsg: '放棄了大單，但保住了誠信。這也是一種生存方式。' }) },
+    right: { label: '瞎猜出貨', action: (s) => {
+        if(Math.random() > 0.2) return { trust: 0, cash: -999999, radioMsg: '瞎猜的代價！北歐大範圍故障，違約金直接讓工廠倒閉。' };
+        return { cash: s.cash + 300000, radioMsg: '狗屎運！竟然沒壞？' };
+      }
+    },
+    up: { label: '韋伯分佈外推', reqState: (s) => s.dlc.unlocked, action: (s) => ({ cash: s.cash + 500000, trust: 100, radioMsg: '太神啦！阿泰師的傳人出現了！用數學模型完美預測極端壽命！' }) } },
+  { id: 'dlc2', title: '【DLC】提早磨耗', desc: '「品保發現上一批機台的皮帶提早進入『磨耗期』，隨時會斷！」', icon: <Wrench size={32} className="text-cyan-500 animate-pulse"/>, timeLimit: 30,
+    left: { label: '裝死不管', action: (s) => ({ trust: s.trust - 40, cash: s.cash - 100000, radioMsg: '機台在客戶端全面癱瘓，浴缸曲線的制裁來了！' }) },
+    right: { label: '全面召回 (-$30萬)', action: (s) => ({ cash: s.cash - 300000, trust: s.trust + 20, radioMsg: '雖然賠了大錢，但客戶佩服你們的負責任態度。' }) },
+    up: { label: '精算壽命重投', reqState: (s) => s.dlc.unlocked, action: (s) => ({ cash: s.cash - 50000, trust: s.trust + 10, radioMsg: '利用可靠度模型精準算出哪幾台需要換，省下大筆召回費！' }) } }
+];
+
+/* =======================================================================
+   3. CSS IN JS
+======================================================================= */
+const customStyles = `
+  @keyframes scanline { 0% { transform: translateY(-100%); } 100% { transform: translateY(100vh); } }
+  @keyframes glitch { 0% { clip-path: inset(10% 0 80% 0); transform: translate(-2px, 2px); } 20% { clip-path: inset(80% 0 5% 0); transform: translate(2px, -2px); } 40% { clip-path: inset(40% 0 40% 0); transform: translate(-2px, 2px); } 60% { clip-path: inset(10% 0 60% 0); transform: translate(2px, -2px); } 80% { clip-path: inset(60% 0 20% 0); transform: translate(-2px, 2px); } 100% { clip-path: inset(30% 0 50% 0); transform: translate(2px, -2px); } }
+  @keyframes shake { 0%, 100% { transform: translateX(0); } 25% { transform: translateX(-5px); } 75% { transform: translateX(5px); } }
+  @keyframes eq-play { 0% { height: 2px; } 100% { height: 16px; } }
+  .crt-overlay { position: fixed; inset: 0; background: linear-gradient(rgba(18,16,16,0) 50%, rgba(0,0,0,0.2) 50%), linear-gradient(90deg, rgba(255,0,0,0.03), rgba(0,255,0,0.01), rgba(0,0,255,0.03)); background-size: 100% 4px, 3px 100%; pointer-events: none; z-index: 9999; }
+  .crt-scanline { position: fixed; inset: 0; height: 20px; background: rgba(255,176,0,0.1); opacity: 0.4; pointer-events: none; z-index: 9998; animation: scanline 8s linear infinite; }
+  .theme-amber { --crt-main: #ffb000; --crt-bg: #110c00; --crt-glow: rgba(255,176,0,0.4); --crt-alert: #ff4444; --crt-ok: #33ff33; }
+  .bg-crt { background-color: var(--crt-bg); color: var(--crt-main); font-family: 'Courier New', Courier, monospace; }
+  .text-crt { text-shadow: 0 0 5px var(--crt-glow); }
+  .border-crt { border-color: var(--crt-main); box-shadow: 0 0 8px inset var(--crt-glow), 0 0 8px var(--crt-glow); }
+  .glitch-effect { animation: glitch 0.3s cubic-bezier(.25, .46, .45, .94) both; color: var(--crt-alert); }
+  .shake-effect { animation: shake 0.3s cubic-bezier(.36,.07,.19,.97) both; }
+  .eq-bar { width: 4px; background: #00d8ff; display: inline-block; margin: 0 1px; animation: eq-play 0.4s infinite alternate; }
+  .eq-bar:nth-child(2) { animation-delay: 0.1s; } .eq-bar:nth-child(3) { animation-delay: 0.3s; }
+  .keyword-hlt { color: #ffb000; border-bottom: 1px dashed #ffb000; cursor: pointer; transition: all 0.2s; font-weight: bold; position: relative; z-index: 50; }
+  .keyword-hlt:hover { background: #ffb000; color: #000; text-shadow: none; }
+  .keyword-collected { border-bottom: 1px solid #ffb000; opacity: 0.7; }
+  .fly-anim { position: fixed; z-index: 10000; color: #ffb000; font-weight: bold; text-shadow: 0 0 10px #ffb000; pointer-events: none; transition: all 0.7s cubic-bezier(0.25, 1, 0.5, 1); }
+  .paper-bg { background-color: #f4ecd8; background-image: url("data:image/svg+xml,%3Csvg width='100' height='100' viewBox='0 0 100 100' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='noise'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.8' numOctaves='4' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100' height='100' filter='url(%23noise)' opacity='0.08'/%3E%3C/svg%3E"); }
+  .handwriting { font-family: 'Kaiti', 'STKaiti', 'DFKai-SB', serif; }
+  ::-webkit-scrollbar { width: 6px; }
+  ::-webkit-scrollbar-track { background: #000; border-left: 1px solid #ffb000; }
+  ::-webkit-scrollbar-thumb { background: var(--crt-main); box-shadow: 0 0 5px var(--crt-glow); }
+  .tut-box { border: 1px solid var(--crt-main); padding: 16px; margin: 8px; text-align: center; cursor: pointer; transition: all 0.2s; background: rgba(255,176,0,0.1); }
+  .tut-box:hover { background: var(--crt-main); color: #000; }
+  .flip-card { background-color: transparent; width: 300px; height: 200px; perspective: 1000px; cursor: pointer; }
+  .flip-card-inner { position: relative; width: 100%; height: 100%; text-align: center; transition: transform 0.6s; transform-style: preserve-3d; }
+  .flip-card.flipped .flip-card-inner { transform: rotateY(180deg); }
+  .flip-card-front, .flip-card-back { position: absolute; width: 100%; height: 100%; -webkit-backface-visibility: hidden; backface-visibility: hidden; display: flex; flex-direction: column; justify-content: center; align-items: center; padding: 20px; border: 2px solid var(--crt-main); background: #0a0a0a; }
+  .flip-card-back { transform: rotateY(180deg); border-color: #ff4444; background: #1a0505; }
+`;
+
+/* =======================================================================
+   4. SUB-COMPONENTS
+======================================================================= */
+const KeywordText = React.memo(({ text, onCollect, collectedTerms }) => {
+  if (!text || typeof text !== 'string') return null;
+  const terms = Object.keys(KNOWLEDGE_BASE);
+  const regex = new RegExp(`(${terms.join('|')})`, 'g');
+  const parts = text.split(regex);
+  return (
+    <span>
+      {parts.map((part, i) => {
+        if (terms.includes(part)) {
+          const isCol = collectedTerms.includes(part);
+          return (
+            <span key={i} className={`keyword-hlt ${isCol ? 'keyword-collected' : 'animate-pulse'}`} onClick={(e) => { e.stopPropagation(); onCollect(part, e); }}>
+              {part}{!isCol && <span className="text-[8px] absolute -top-2 -right-2 text-white drop-shadow-md">✨</span>}
+            </span>
+          );
+        }
+        return part;
+      })}
+    </span>
+  );
+});
+
+const ReliabilityTool = ({ onClose, state }) => {
+  const [beta, setBeta] = useState(1.5); const [eta, setEta] = useState(1500);
+  const prob = 1 - Math.exp(-Math.pow(1000 / eta, beta));
+  const drawCurve = () => { let pts = []; for(let t=0; t<=3000; t+=50){ pts.push(`${(t/3000)*100},${100 - ((1 - Math.exp(-Math.pow(t / eta, beta)))*100)}`); } return pts.join(' '); };
+  return (
+    <div className="fixed inset-0 z-[150] bg-black/90 flex items-center justify-center p-4">
+      <div className="border-2 border-cyan-500 bg-[#001111] w-full max-w-lg shadow-[0_0_30px_rgba(0,255,255,0.3)] flex flex-col font-mono text-cyan-400">
+        <div className="bg-cyan-900 text-white p-3 font-bold flex justify-between"><span className="flex items-center gap-2"><Cpu size={18}/> 阿泰師的黑科技終端 (ALT Simulator)</span><button onClick={() => { sfx.click(); onClose(); }} className="hover:text-red-400"><X /></button></div>
+        <div className="p-6 space-y-6">
+          <div className="h-32 border border-cyan-800 bg-black relative">
+             <svg width="100%" height="100%" viewBox="0 0 100 100" preserveAspectRatio="none"><line x1="33.3" y1="0" x2="33.3" y2="100" stroke="#004444" strokeDasharray="4" /><polyline points={drawCurve()} fill="none" stroke="#00ffff" strokeWidth="2" /><circle cx="33.3" cy={100-(prob*100)} r="3" fill="#ff0055" /></svg>
+             <div className="absolute bottom-0 left-[34%] text-[10px] text-gray-500">t=1000h</div>
+          </div>
+          <div><div className="flex justify-between text-sm mb-1"><span>形狀參數 β (Beta) : {beta.toFixed(1)}</span><span className="text-gray-500">{beta<1?'早夭':beta===1?'隨機':'老化'}</span></div><input type="range" min="0.5" max="3" step="0.1" value={beta} onChange={e=>setBeta(parseFloat(e.target.value))} className="w-full accent-cyan-500" /></div>
+          <div><div className="flex justify-between text-sm mb-1"><span>尺度參數 η (Eta) : {eta}</span></div><input type="range" min="500" max="3000" step="50" value={eta} onChange={e=>setEta(parseFloat(e.target.value))} className="w-full accent-cyan-500" /></div>
+          <div className="p-4 border border-cyan-700 bg-cyan-900/20 text-center"><div className="text-xs mb-1">1000小時失效機率 F(1000)</div><div className="text-3xl font-bold">{(prob*100).toFixed(2)}%</div></div>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+const SecretManual = ({ state, onClose, onPageChange }) => {
+  const keys = Object.keys(KNOWLEDGE_BASE);
+  const termKey = keys[state.bookPage];
+  const data = KNOWLEDGE_BASE[termKey];
+  const isCollected = state.collectedTerms.includes(termKey);
+  return (
+    <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm">
+      <div className="w-full max-w-5xl h-[90vh] paper-bg rounded shadow-[0_0_50px_#000] border-[10px] border-[#4e342e] flex flex-col relative overflow-hidden handwriting text-[#3e2723]">
+        <button onClick={() => { sfx.click(); onClose(); }} className="absolute top-4 right-4 text-[#4e342e] hover:scale-110 z-10"><X size={32}/></button>
+        <div className="flex-1 flex overflow-hidden">
+          <div className="w-1/3 border-r-2 border-[#8d6e63]/30 p-6 bg-[#d7ccc8]/20 overflow-y-auto">
+            <h2 className="text-3xl font-bold text-center mb-6 border-b-2 border-[#4e342e] pb-2">工寮秘笈目錄</h2>
+            <div className="space-y-3 text-lg">
+              {keys.map((k, i) => (
+                <div key={k} onClick={() => { sfx.page(); onPageChange(i); }} className={`cursor-pointer p-2 rounded transition-all ${state.bookPage === i ? 'bg-[#4e342e] text-[#f4ecd8] shadow-md' : 'hover:bg-[#8d6e63]/20'}`}>
+                  {state.collectedTerms.includes(k) ? `${i+1}. ${k}` : `${i+1}. ?????`}
+                </div>
+              ))}
+            </div>
+          </div>
+          <div className="flex-1 p-8 overflow-y-auto relative">
+            {isCollected ? (
+              <div className="max-w-prose mx-auto">
+                <div className="flex justify-between items-end mb-6 border-b-4 border-[#4e342e] pb-2"><h1 className="text-4xl font-bold">{data.title}</h1><span className="bg-[#4e342e] text-[#f4ecd8] px-3 py-1 text-sm rounded">{data.category}</span></div>
+                <p className="text-2xl mb-8 leading-relaxed font-bold bg-[#fff8e1]/50 p-4 border-l-8 border-[#f57f17] shadow-sm">「{data.translate}」</p>
+                <div className="mb-8"><h3 className="text-xl font-bold mb-2 flex items-center gap-2"><Coffee size={20}/> 阿泰師說：</h3><p className="text-lg leading-loose whitespace-pre-wrap bg-[#efebe9]/50 p-4 rounded shadow-inner">{data.story}</p></div>
+                <div className="mb-8 p-6 bg-white shadow-md border-2 border-dashed border-[#8d6e63] relative transform -rotate-1">
+                  <h3 className="text-xl font-bold mb-4 flex items-center gap-2"><BarChart2 size={20}/> 實例解析：</h3>
+                  <div className="font-mono bg-gray-100 p-3 mb-4 border border-gray-300 text-sm">{data.formula}<br/><span className="text-xs text-gray-500">{data.vars}</span></div>
+                  <p className="text-lg text-red-800 font-bold leading-relaxed">{data.calc(state)}</p>
+                </div>
+              </div>
+            ) : <div className="h-full flex flex-col items-center justify-center opacity-30"><ShieldAlert size={64} className="mb-4" /><h2 className="text-3xl">尚未解鎖</h2><p className="mt-2">在遊戲中點擊發光的橘色字體來收錄知識</p></div>}
+          </div>
+        </div>
+        <div className="h-14 bg-[#4e342e] text-[#f4ecd8] flex justify-between items-center px-8 font-bold">
+          <button onClick={() => { sfx.page(); onPageChange(Math.max(0, state.bookPage-1)); }} className="flex items-center gap-1 hover:-translate-x-1"><ChevronLeft/> 上一頁</button>
+          <div className="text-sm opacity-70">阿泰師：知識就是你唯一的武器。</div>
+          <button onClick={() => { sfx.page(); onPageChange(Math.min(keys.length-1, state.bookPage+1)); }} className="flex items-center gap-1 hover:translate-x-1">下一頁 <ChevronRight/></button>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+const UserIcon = () => <pre className="text-[10px] md:text-xs leading-none text-amber-500">{"_,-=\"\"-._\n/   _  _   \\\n|  (o)(o)  |\n\\   \\__/   /\n `-....-'"}</pre>;
+
+const CharacterSprite = ({ isTalking, name = "阿泰師", role = "TIN_SHACK_MASTER" }) => (
+  <div className={`absolute bottom-40 left-4 md:left-12 w-32 md:w-48 aspect-[3/4] border-t-2 border-l-2 border-r-2 border-crt bg-black/90 flex flex-col items-center justify-start pt-6 shadow-[0_0_30px_rgba(255,176,0,0.3)] transition-transform duration-200 z-20 pointer-events-none ${isTalking ? 'translate-y-0 scale-105' : 'translate-y-4 scale-100 opacity-80'}`}>
+    <div className="w-20 h-20 md:w-28 md:h-28 bg-gray-900 rounded-full flex items-center justify-center border-2 border-crt mb-4 relative overflow-hidden"><UserIcon /></div>
+    <div className="text-lg md:text-xl font-bold bg-crt text-black px-4 py-1 w-[110%] text-center uppercase tracking-widest -rotate-2">{name}</div>
+    <div className="mt-2 text-[10px] opacity-60 text-center uppercase">{role}</div>
+  </div>
+);
+
+const GalgameDialogBox = ({ name, dialog, isTyping }) => (
+  <div className="absolute bottom-4 inset-x-4 md:inset-x-12 h-36 bg-black/90 border-2 border-crt shadow-[0_0_20px_rgba(255,176,0,0.5)] flex flex-col p-4 md:p-6 z-30 pointer-events-none">
+    <div className="absolute -top-5 left-4 bg-crt text-black px-6 py-1 font-bold text-lg border-2 border-black">{name}</div>
+    <div className="text-base md:text-xl leading-relaxed whitespace-pre-wrap text-white h-full overflow-y-auto">{dialog}{isTyping && <span className="animate-pulse">_</span>}</div>
+    {!isTyping && <span className="absolute bottom-4 right-6 animate-bounce text-2xl text-crt pointer-events-none">▼</span>}
+    {isTyping && <span className="absolute bottom-2 right-2 text-[10px] text-gray-500">點擊任意處快速顯示</span>}
+  </div>
+);
+
+/* =======================================================================
+   5. 序章：走進系統 (Tutorial)
+======================================================================= */
+const TutorialChapter = ({ onComplete }) => {
+  const [stage, setStage] = useState(0);
+  const [dialog, setDialog] = useState("");
+  const [fullText, setFullText] = useState("");
+  const [isTyping, setIsTyping] = useState(false);
+  const typeIntvRef = useRef(null);
+  const callbackRef = useRef(null);
+  
+  const [ipoClicked, setIpoClicked] = useState({ supplier: false, factory: false, customer: false });
+  const [ipoQuiz, setIpoQuiz] = useState({ active: false, input: null, output: null });
+  const [scChain, setScChain] = useState([]);
+  const scOptions = ['原料供應商', '運輸', '製造工廠', '物流配送', '終端客戶'];
+  const [mfgSeq, setMfgSeq] = useState([]);
+  const mfgOptions = ['加工(沖壓)', '組裝(焊接)', '包裝(測試)'];
+
+  const typeText = useCallback((text, callback) => {
+    if (!text) return;
+    if (typeIntvRef.current) clearInterval(typeIntvRef.current);
+    setIsTyping(true); setFullText(text); setDialog(""); callbackRef.current = callback || null;
+    let i = 0;
+    typeIntvRef.current = setInterval(() => {
+      i++; setDialog(text.substring(0, i)); if(i % 3 === 0) sfx.typewriter();
+      if (i >= text.length) {
+        clearInterval(typeIntvRef.current); setIsTyping(false); 
+        if (callbackRef.current) { const cb = callbackRef.current; callbackRef.current = null; cb(); }
+      }
+    }, 20);
+  }, []);
+
+  const handleDialogClick = () => {
+    if (isTyping) {
+      if (typeIntvRef.current) clearInterval(typeIntvRef.current);
+      setDialog(fullText); setIsTyping(false);
+      if (callbackRef.current) { const cb = callbackRef.current; callbackRef.current = null; cb(); }
+    }
+  };
+
+  useEffect(() => {
+    if (stage === 0) typeText("「喂！那個角落發抖的菜鳥，對，就是你。我是這間鐵皮屋的守護神，阿泰師。看你這弱不禁風的樣子，還沒開始排程就快崩潰了吧？別急著逃跑，你得先搞懂這座工廠是怎麼『呼吸』的。跟我來。」", () => setTimeout(() => setStage(1), 2000));
+    else if (stage === 1) typeText("「這叫『生產系統』。別把它想太複雜，就三個字：進、轉、出。\n點看看畫面上這三個方塊，我會告訴你他們在幹嘛。」");
+    else if (stage === 2) typeText("「剛才的流程只不過是『一條線』，但真實世界裡我們叫它『供應鏈』。\n試著點擊畫面上的標籤，按正確順序把它們接起來，讓我看看你的邏輯。」");
+    else if (stage === 3) typeText("「很好。現在進到工廠心臟。原料進來後，要經過好幾個步驟，這叫『製造程序』。\n順序錯了，東西就毀了，阿財伯會拿扳手敲爆你的頭。試試排好順序。」");
+    else if (stage === 4) typeText("「好，看來你還不算太笨。你已經懂了工廠怎麼運作。」\n「但問題來了，客戶到底要多少？我們該準備多少料？這叫『供給與需求』。深呼吸，準備進入第一章吧。」");
+  }, [stage, typeText]);
+
+  const handleIpoClick = (type, e) => {
+    e.stopPropagation(); if (isTyping) return; sfx.click();
+    setIpoClicked(p => {
+      const next = { ...p, [type]: true };
+      if (type === 'supplier') typeText("「【供應商】：送來鋼板、螺絲。沒有他們，我們就等著『斷料』吃土。」");
+      else if (type === 'factory') typeText("「【工廠】：這裡有機器、有師傅。負責把原料轉換成產品，也就是我們現在站的地方。」");
+      else if (type === 'customer') typeText("「【客戶】：如果準時、品質好，信任上升；反之，就會打電話來罵人，甚至告我們違約。」");
+      if (next.supplier && next.factory && next.customer && !ipoQuiz.active) {
+        setTimeout(() => { setIpoQuiz(prev => ({ ...prev, active: true })); typeText("「好，現在來填空。生產系統是把什麼轉換成什麼？」"); }, 1500);
+      }
+      return next;
+    });
+  };
+
+  const handleIpoQuiz = (word, e) => {
+    e.stopPropagation(); sfx.hover();
+    if (!ipoQuiz.input) setIpoQuiz(p => ({ ...p, input: word }));
+    else if (!ipoQuiz.output) {
+      setIpoQuiz(p => ({ ...p, output: word }));
+      if (ipoQuiz.input === '原料' && word === '成品') { sfx.success(); typeText("「沒錯！系統 = 原料 → 轉換 → 成品。你已經學會了。這就是最基本的 IPO 模型。」", () => setTimeout(() => setStage(2), 2000)); } 
+      else { sfx.error(); typeText("「亂填！重來一次。輸入是原料，輸出是成品！這麼簡單還錯？」"); setTimeout(() => setIpoQuiz({ active: true, input: null, output: null }), 2000); }
+    }
+  };
+
+  const handleScClick = (opt, e) => {
+    e.stopPropagation(); sfx.hover(); if (scChain.includes(opt)) return;
+    const newChain = [...scChain, opt]; setScChain(newChain);
+    if (newChain.length === 5) {
+      if (newChain.join(',') === scOptions.join(',')) { sfx.success(); typeText("「完全正確。這就是牽一髮動全身的『供應鏈』。」", () => setTimeout(() => setStage(3), 2000)); } 
+      else { sfx.error(); typeText("「順序錯了！原料商 -> 運輸 -> 工廠 -> 運輸 -> 客戶。重排！」"); setTimeout(() => setScChain([]), 2000); }
+    }
+  };
+
+  const handleMfgClick = (opt, e) => {
+    e.stopPropagation(); sfx.hover(); if (mfgSeq.includes(opt)) return;
+    const newSeq = [...mfgSeq, opt]; setMfgSeq(newSeq);
+    if (newSeq.length === 3) {
+      if (newSeq.join(',') === mfgOptions.join(',')) { sfx.success(); typeText("「很好！這就是基礎的『製造程序』。不准跨級打怪。」", () => setTimeout(() => setStage(4), 2000)); } 
+      else { sfx.error(); typeText("「你還沒加工就要包裝？你是要包裝空氣喔？重排！」"); setTimeout(() => setMfgSeq([]), 2000); }
+    }
+  };
+
+  return (
+    <div className="absolute inset-0 bg-[#050505] z-[60] flex flex-col overflow-hidden text-crt font-mono cursor-pointer" onClick={handleDialogClick}>
+      <div className="absolute inset-0 opacity-10 pointer-events-none" style={{ backgroundImage: 'radial-gradient(circle at center, #ffb000 0%, transparent 70%)' }}></div>
+      <div className="absolute top-4 left-4 text-xs opacity-50 tracking-widest border-l-2 border-crt pl-2 pointer-events-none">序章：走進系統<br/>[TUTORIAL_MODE]</div>
+      <div className="flex-1 relative flex flex-col items-center justify-center p-4 pb-48 z-10 cursor-default" onClick={e=>e.stopPropagation()}>
+          {stage === 1 && !ipoQuiz.active && (
+            <div className="flex gap-4 md:gap-8 transform -translate-y-10">
+              <div className={`tut-box w-24 h-24 md:w-32 md:h-32 flex flex-col justify-center items-center ${ipoClicked.supplier ? 'opacity-50' : ''}`} onClick={(e)=>handleIpoClick('supplier', e)}><Truck size={32} className="mb-2"/>供應商</div><div className="mt-10 md:mt-14 pointer-events-none">→</div>
+              <div className={`tut-box w-24 h-24 md:w-32 md:h-32 flex flex-col justify-center items-center ${ipoClicked.factory ? 'opacity-50' : ''}`} onClick={(e)=>handleIpoClick('factory', e)}><Monitor size={32} className="mb-2"/>工廠</div><div className="mt-10 md:mt-14 pointer-events-none">→</div>
+              <div className={`tut-box w-24 h-24 md:w-32 md:h-32 flex flex-col justify-center items-center ${ipoClicked.customer ? 'opacity-50' : ''}`} onClick={(e)=>handleIpoClick('customer', e)}><Users size={32} className="mb-2"/>客戶</div>
+            </div>
+          )}
+          {stage === 1 && ipoQuiz.active && (
+            <div className="text-center w-full max-w-2xl transform -translate-y-10 bg-black/80 p-8 border border-crt/50">
+              <div className="text-lg md:text-xl mb-8 flex justify-center items-center gap-2 md:gap-4 flex-wrap pointer-events-none">系統 = <span className="inline-block w-20 md:w-24 border-b-2 border-crt text-center pb-1 text-cyan-400">{ipoQuiz.input || '?'}</span> → 轉換過程 → <span className="inline-block w-20 md:w-24 border-b-2 border-crt text-center pb-1 text-cyan-400">{ipoQuiz.output || '?'}</span></div>
+              <div className="flex gap-4 justify-center flex-wrap">{['客戶', '原料', '工廠', '成品'].map(w => (<button key={w} onClick={(e)=>handleIpoQuiz(w, e)} className="border border-crt px-4 py-2 md:px-6 hover:bg-crt hover:text-black z-20 relative">{w}</button>))}</div>
+            </div>
+          )}
+          {stage === 2 && (
+            <div className="w-full text-center max-w-3xl transform -translate-y-10">
+              <div className="flex justify-center items-center gap-2 mb-8 flex-wrap min-h-[60px] bg-black/50 p-4 border border-crt/30 pointer-events-none">
+                {scChain.map((opt, i) => (<React.Fragment key={opt}><div className="border border-cyan-500 text-cyan-400 p-2 text-xs md:text-sm">{opt}</div>{i < scChain.length - 1 && <ArrowRight size={16} className="text-cyan-500"/>}</React.Fragment>))}
+                {scChain.length === 0 && <span className="opacity-50 text-sm">點擊下方方塊開始串接...</span>}
+              </div>
+              <div className="flex justify-center gap-2 md:gap-4 flex-wrap">{scOptions.map(opt => (<button key={opt} onClick={(e)=>handleScClick(opt, e)} disabled={scChain.includes(opt)} className="border border-crt px-3 py-2 text-xs md:text-sm hover:bg-crt hover:text-black disabled:opacity-20 z-20 relative">{opt}</button>))}</div>
+            </div>
+          )}
+          {stage === 3 && (
+            <div className="w-full text-center max-w-2xl transform -translate-y-10">
+              <div className="flex justify-center gap-2 md:gap-4 mb-8 pointer-events-none">
+                <div className="border border-crt p-2 md:p-4 w-24 h-24 md:w-32 md:h-32 flex flex-col justify-center items-center"><div className="text-xl md:text-2xl font-bold mb-2 text-red-500">1</div><div className="text-cyan-400 text-xs md:text-sm">{mfgSeq[0] || '?'}</div></div><div className="mt-10 md:mt-12">→</div>
+                <div className="border border-crt p-2 md:p-4 w-24 h-24 md:w-32 md:h-32 flex flex-col justify-center items-center"><div className="text-xl md:text-2xl font-bold mb-2 text-yellow-500">2</div><div className="text-cyan-400 text-xs md:text-sm">{mfgSeq[1] || '?'}</div></div><div className="mt-10 md:mt-12">→</div>
+                <div className="border border-crt p-2 md:p-4 w-24 h-24 md:w-32 md:h-32 flex flex-col justify-center items-center"><div className="text-xl md:text-2xl font-bold mb-2 text-green-500">3</div><div className="text-cyan-400 text-xs md:text-sm">{mfgSeq[2] || '?'}</div></div>
+              </div>
+              <div className="flex justify-center gap-4">{mfgOptions.map(opt => (<button key={opt} onClick={(e)=>handleMfgClick(opt, e)} disabled={mfgSeq.includes(opt)} className="border border-crt px-4 py-2 md:px-6 hover:bg-crt hover:text-black disabled:opacity-20 z-20 relative">{opt}</button>))}</div>
+            </div>
+          )}
+          {stage === 4 && !isTyping && (
+            <button onClick={(e) => { e.stopPropagation(); sfx.success(); onComplete(); }} className="mt-8 bg-crt text-black px-8 py-4 text-lg md:text-xl font-bold hover:bg-white transition-all shadow-[0_0_30px_rgba(255,176,0,0.8)] animate-pulse z-40 relative">
+              [ 進入第一章：供需的羅盤 ]
+            </button>
+          )}
+      </div>
+      <CharacterSprite isTalking={isTyping} name="阿泰師" />
+      <GalgameDialogBox name="阿泰師" dialog={dialog} isTyping={isTyping} />
+    </div>
+  );
+};
+
+/* =======================================================================
+   6. 第一章：供需與抉擇的羅盤 (Chapter 1)
+======================================================================= */
+const ChapterOne = ({ onComplete }) => {
+  const [subStage, setSubStage] = useState(1);
+  const [dialog, setDialog] = useState("");
+  const [fullText, setFullText] = useState("");
+  const [isTyping, setIsTyping] = useState(false);
+  const typeIntvRef = useRef(null);
+  const callbackRef = useRef(null);
+
+  const rawDemand = [400, 450, 420, 600, 800, 750, 400, 350, 500, 520, 550, 600];
+  const [cursorX, setCursorX] = useState(0);
+  const [maWindow, setMaWindow] = useState(3);
+  const [capPlan, setCapPlan] = useState([500, 500, 500]);
+  const st3Demand = [500, 1200, 800];
+  const [flipCards, setFlipCards] = useState([
+    { id: 1, front: "假設：前置時間恆定為 5 天", back: "現實：颱風來了，物流卡 8 天。全線停工。", flipped: false },
+    { id: 2, front: "假設：需求呈常態分佈", back: "現實：一個網紅推薦，需求暴增 10 倍，黑天鵝降臨。", flipped: false },
+    { id: 3, front: "假設：成本參數不變", back: "現實：銅價一夜暴漲三倍，算好的 EOQ 讓你賠到脫褲。", flipped: false }
+  ]);
+  const [st5Prod, setSt5Prod] = useState(1000);
+  const [st5SS, setSt5SS] = useState(200);
+  const [st6Choice, setSt6Choice] = useState(null);
+  const [st7Plan, setSt7Plan] = useState([800, 800, 800]);
+  const st7Demand = [1000, 600, 1200];
+  const [st7Result, setSt7Result] = useState(null);
+
+  const typeText = useCallback((text, callback) => {
+    if (!text) return;
+    if (typeIntvRef.current) clearInterval(typeIntvRef.current);
+    setIsTyping(true); setFullText(text); setDialog(""); callbackRef.current = callback || null;
+    let i = 0;
+    typeIntvRef.current = setInterval(() => {
+      i++; setDialog(text.substring(0, i)); if(i % 3 === 0) sfx.typewriter();
+      if (i >= text.length) {
+        clearInterval(typeIntvRef.current); setIsTyping(false); 
+        if (callbackRef.current) { const cb = callbackRef.current; callbackRef.current = null; cb(); }
+      }
+    }, 20);
+  }, []);
+
+  const handleDialogClick = () => {
+    if (isTyping) {
+      if (typeIntvRef.current) clearInterval(typeIntvRef.current);
+      setDialog(fullText); setIsTyping(false);
+      if (callbackRef.current) { const cb = callbackRef.current; callbackRef.current = null; cb(); }
+    }
+  };
+
+  useEffect(() => {
+    if (subStage === 1) typeText("「風浪要來了。昨天業務志明拿回來的數字，明天可能就變成廢紙。這就是所謂的『需求』。」\n「看著螢幕，拖動滑桿，親身感受這 12 個月的銷售波動吧。」");
+    else if (subStage === 2) typeText("「預測就像開車只看後照鏡。我們只能用過去算『移動平均』來猜未來。」\n「期數設太小，線跟著抖；期數大，反應就像樹懶。拉動下方滑桿試試，看你要當神經病還是樹懶。」");
+    else if (subStage === 3) typeText("「志明說未來三個月需求是 500, 1200, 800。你要怎麼排產能？」\n「天天跟著單子跑會累死人，固定產能會堆出一座死庫存山。上下拖動長條圖排排看。」");
+    else if (subStage === 4) typeText("「你剛才滑得很開心？但我告訴你，所有模型都有『假設』，而現實專門打打臉假設。」\n「點擊翻開畫面上這些卡片，看看現實是怎麼把你算好的公式撕碎的。」");
+    else if (subStage === 5) typeText("「生管就是把直覺變成刻度的怪物。動動滑桿，看『服務水準』和『存貨週轉率』怎麼互相撕咬。」\n「完美的 100% 服務水準是毒藥，除非你老闆的銀彈無限。」");
+    else if (subStage === 6) typeText("「客戶下個月要 1500，但也可能變 1000 或 2000。你要備多少料？」\n「點擊畫面的矩陣，選擇你要承擔哪種痛苦。這就是決策。」");
+    else if (subStage === 7) typeText("「終局試煉。未來三個月需求波動很大。拖動產量，讓總成本最低且不要嚴重缺貨。」\n「完成這個沙盤演練後，你就準備好接管工廠了。」");
+  }, [subStage, typeText]);
+
+  const renderLineChart = (data, color, isDashed = false) => {
+    const max = 1000;
+    const pts = data.map((d, i) => `${(i / (data.length - 1)) * 400},${150 - ((d||0) / max) * 150}`).join(' ');
+    return <polyline points={pts} fill="none" stroke={color} strokeWidth="3" strokeDasharray={isDashed ? "5,5" : "0"} pointerEvents="none" />;
+  };
+
+  const renderGauge = (val, max, title, color) => {
+    const p = Math.max(0, Math.min(1, (val||0)/max));
+    const angle = p * Math.PI; 
+    const cx = 50, cy = 50, r = 40;
+    const x = cx - r * Math.cos(angle); const y = cy - r * Math.sin(angle);
+    return (
+      <div className="flex flex-col items-center pointer-events-none">
+        <svg width="100" height="60" viewBox="0 0 100 60">
+          <path d={`M ${cx-r} ${cy} A ${r} ${r} 0 0 1 ${cx+r} ${cy}`} fill="none" stroke="#333" strokeWidth="8" />
+          <path d={`M ${cx-r} ${cy} A ${r} ${r} 0 0 1 ${x} ${y}`} fill="none" stroke={color} strokeWidth="8" />
+          <circle cx={x} cy={y} r="4" fill="#fff" />
+        </svg>
+        <div className="text-[10px] text-gray-400 mt-1">{title}</div>
+        <div className="text-sm font-bold" style={{color}}>{(val||0).toFixed(1)}</div>
+      </div>
+    );
+  };
+
+  const st4Flip = (id, e) => {
+    e.stopPropagation(); sfx.click();
+    setFlipCards(p => p.map(c => c.id === id ? { ...c, flipped: true } : c));
+    if (flipCards.filter(c => c.flipped).length === 2) { setTimeout(() => setSubStage(5), 3000); }
+  };
+
+  const st6Select = (val, e) => {
+    e.stopPropagation(); sfx.click(); setSt6Choice(val);
+    setTimeout(() => {
+      if(val === 1500) typeText("「中庸之道。不會賺最多，但死得最慢。」", () => setTimeout(()=>setSubStage(7), 3000));
+      else typeText("「你選了極端。記住，不確定性是生管一輩子的宿命。」", () => setTimeout(()=>setSubStage(7), 3000));
+    }, 1000);
+  };
+
+  const st7Eval = (e) => {
+    e.stopPropagation(); sfx.click();
+    let inv = 0; let cost = 0; let short = 0;
+    for(let i=0; i<3; i++){
+      inv += st7Plan[i] - st7Demand[i];
+      if (inv < 0) { short += Math.abs(inv); cost += Math.abs(inv) * 50; inv = 0; } 
+      else { cost += inv * 5; } 
+      if (i > 0) cost += Math.abs(st7Plan[i] - st7Plan[i-1]) * 10; 
+    }
+    setSt7Result({ cost, short });
+    if (short < 500 && cost < 15000) {
+      sfx.success(); typeText("「漂亮。你的總成本控制得很低，也沒有嚴重缺貨。你畢業了。\n點擊畫面中央的按鈕，準備進入下一階段的試煉。」");
+    } else {
+      sfx.warning(); typeText("「搞什麼鬼！你看這成本跟缺貨量！這要是真錢，你已經破產了。\n再給我調整一下產能，重新演練一次。」");
+    }
+  };
+
+  return (
+    <div className="absolute inset-0 bg-[#050505] z-[60] flex flex-col overflow-hidden text-crt font-mono cursor-pointer" onClick={handleDialogClick}>
+      <div className="absolute inset-0 opacity-10 pointer-events-none" style={{ backgroundImage: 'radial-gradient(circle at center, #00d8ff 0%, transparent 80%)' }}></div>
+      <div className="absolute top-4 left-4 text-xs opacity-50 tracking-widest border-l-2 border-[#00d8ff] pl-2 text-[#00d8ff] pointer-events-none">第一章：供需與抉擇的羅盤<br/>[STAGE {subStage}/7]</div>
+      <button onClick={(e)=>{e.stopPropagation(); sfx.click(); onComplete();}} className="absolute top-4 right-4 text-xs text-gray-500 hover:text-white z-50 border border-gray-700 p-1 px-2 relative">[跳過教學]</button>
+
+      <div className="flex-1 relative flex flex-col items-center justify-center p-4 pb-48 z-10 w-full cursor-default" onClick={e=>e.stopPropagation()}>
+        <div className="w-full max-w-2xl transform -translate-y-8">
+          {subStage === 1 && (
+            <div className="w-full bg-black/80 p-6 border border-crt/30 shadow-lg">
+              <div className="relative border border-crt/50 bg-black h-[150px] mb-4 pointer-events-none">
+                <svg width="100%" height="100%" viewBox="0 0 400 150" preserveAspectRatio="none">
+                  <line x1="0" y1="150" x2="400" y2="150" stroke="#333" strokeWidth="2" />
+                  {renderLineChart(rawDemand, '#00d8ff')}
+                  <line x1={(cursorX/11)*400} y1="0" x2={(cursorX/11)*400} y2="150" stroke="#ffb000" strokeWidth="2" strokeDasharray="4"/>
+                  <circle cx={(cursorX/11)*400} cy={150-(rawDemand[cursorX]/1000)*150} r="5" fill="#ffb000" />
+                </svg>
+              </div>
+              <input type="range" min="0" max="11" value={cursorX} onChange={e=>{sfx.hover(); setCursorX(e.target.value)}} onClick={e=>e.stopPropagation()} className="w-full accent-crt cursor-pointer z-20 relative" />
+              <div className="flex justify-between text-xs mt-2 text-cyan-400 pointer-events-none"><span>第 1 月</span><span className="text-crt font-bold bg-black px-2 py-1 border border-crt">當月需求量: {rawDemand[cursorX]}</span><span>第 12 月</span></div>
+              <button onClick={(e)=>{e.stopPropagation(); sfx.click(); setSubStage(2);}} className="mt-8 mx-auto block border border-crt px-8 py-2 hover:bg-crt hover:text-black transition-colors font-bold z-20 relative">我懂趨勢了 (下一步)</button>
+            </div>
+          )}
+
+          {subStage === 2 && (() => {
+            const maData = rawDemand.map((d, i) => {
+              if (i < maWindow - 1) return null;
+              let sum = 0; for(let j=0; j<maWindow; j++) sum += rawDemand[i-j];
+              return sum / maWindow;
+            });
+            return (
+              <div className="w-full bg-black/80 p-6 border border-crt/30 shadow-lg">
+                <div className="flex gap-4 mb-2 text-xs font-bold pointer-events-none"><span className="text-[#00d8ff]">── 實際需求</span><span className="text-[#ffb000]">-- 預測線 (MA)</span></div>
+                <div className="relative border border-crt/50 bg-black h-[150px] mb-4 pointer-events-none">
+                  <svg width="100%" height="100%" viewBox="0 0 400 150" preserveAspectRatio="none">
+                    {renderLineChart(rawDemand, '#00d8ff')}
+                    {renderLineChart(maData.map(d=>d||0), '#ffb000', true)}
+                  </svg>
+                </div>
+                <div className="flex items-center gap-4 bg-gray-900 p-4 border border-gray-700">
+                  <span className="text-sm font-bold min-w-[100px] pointer-events-none">期數 (N) = {maWindow}</span>
+                  <input type="range" min="1" max="6" value={maWindow} onChange={e=>{sfx.hover(); setMaWindow(parseInt(e.target.value))}} onClick={e=>e.stopPropagation()} className="flex-1 accent-crt cursor-pointer z-20 relative" />
+                </div>
+                <div className="text-xs opacity-70 mt-4 text-center text-yellow-500 pointer-events-none">N越小越貼近(神經質)，N越大越平滑(遲鈍)。</div>
+                <button onClick={(e)=>{e.stopPropagation(); sfx.click(); setSubStage(3);}} className="mt-6 mx-auto block border border-crt px-8 py-2 hover:bg-crt hover:text-black font-bold z-20 relative">學會預測了 (下一步)</button>
+              </div>
+            );
+          })()}
+
+          {subStage === 3 && (() => {
+            let inv = 0; let short = 0; let hireCost = 0;
+            st3Demand.forEach((d, i) => {
+              inv += capPlan[i] - d; if (inv < 0) { short += Math.abs(inv); inv = 0; }
+              if (i > 0) hireCost += Math.abs(capPlan[i] - capPlan[i-1]);
+            });
+            return (
+              <div className="w-full flex flex-col items-center bg-black/80 p-6 border border-crt/30 shadow-lg">
+                <div className="flex gap-8 items-end h-[200px] border-b border-crt/50 pb-2 w-full justify-center">
+                  {[0,1,2].map(i => (
+                    <div key={i} className="flex flex-col items-center gap-2">
+                      <div className="text-xs text-[#00d8ff] font-bold pointer-events-none">需求:{st3Demand[i]}</div>
+                      <div className="relative w-12 md:w-16 h-32 bg-gray-900 border border-gray-700 flex items-end overflow-hidden">
+                        <div className="w-full bg-crt/40 border-t-2 border-crt absolute bottom-0 transition-all pointer-events-none" style={{height: `${(capPlan[i]/1500)*100}%`}}></div>
+                        <input type="range" min="0" max="1500" step="100" value={capPlan[i]} onChange={e=>{sfx.hover(); const n=[...capPlan]; n[i]=parseInt(e.target.value); setCapPlan(n);}} onClick={e=>e.stopPropagation()} className="absolute inset-0 opacity-0 cursor-ns-resize z-20" style={{writingMode: 'bt-lr', appearance: 'slider-vertical'}} />
+                      </div>
+                      <div className="text-xs font-bold text-crt bg-black px-1 border border-crt/50 pointer-events-none">產量:{capPlan[i]}</div>
+                    </div>
+                  ))}
+                </div>
+                <div className="flex gap-4 md:gap-8 mt-6 w-full justify-center bg-[#0a0a0a] p-4 border border-crt/30 pointer-events-none">
+                  <div className="text-center flex-1"><div className="text-[10px] text-gray-500">變動成本</div><div className="text-lg font-bold text-red-400">{hireCost}</div></div>
+                  <div className="text-center flex-1"><div className="text-[10px] text-gray-500">期末剩餘庫存</div><div className="text-lg font-bold text-yellow-400">{inv}</div></div>
+                  <div className="text-center flex-1"><div className="text-[10px] text-gray-500">總缺貨量</div><div className="text-lg font-bold text-[#00d8ff]">{short}</div></div>
+                </div>
+                <button onClick={(e)=>{e.stopPropagation(); sfx.click(); setSubStage(4);}} className="mt-6 border border-crt px-8 py-2 hover:bg-crt hover:text-black font-bold z-20 relative">懂產能權衡了 (下一步)</button>
+              </div>
+            );
+          })()}
+
+          {subStage === 4 && (
+            <div className="w-full flex justify-center gap-4 md:gap-6 perspective-1000">
+              {flipCards.map(c => (
+                <div key={c.id} className={`flip-card z-20 relative ${c.flipped ? 'flipped' : ''}`} onClick={(e)=>st4Flip(c.id, e)}>
+                  <div className="flip-card-inner pointer-events-none">
+                    <div className="flip-card-front text-base md:text-lg font-bold shadow-[0_0_15px_rgba(255,176,0,0.3)] bg-black/90 p-4">{c.front}<br/><br/><span className="text-xs text-crt/50 font-normal animate-pulse">(點擊驗證)</span></div>
+                    <div className="flip-card-back text-sm shadow-[0_0_15px_rgba(255,0,0,0.4)] bg-red-950 p-4">{c.back}</div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {subStage === 5 && (() => {
+            const sl = 100 - (Math.max(0, 1500 - (st5Prod + st5SS)) / 1500) * 100;
+            const turnover = (st5Prod) / (st5SS + 1); const util = (st5Prod / 2000) * 100; 
+            return (
+              <div className="w-full flex flex-col items-center bg-black/80 p-6 border border-crt/30 shadow-lg">
+                <div className="flex justify-around w-full bg-[#050505] p-6 border border-crt/30 mb-8 shadow-inner">
+                  {renderGauge(sl, 100, "服務水準 (%)", sl > 95 ? "#33ff33" : sl > 80 ? "#ffb000" : "#ff4444")}
+                  {renderGauge(turnover, 10, "存貨週轉率 (次)", turnover > 5 ? "#33ff33" : "#ffb000")}
+                  {renderGauge(util, 100, "產能利用率 (%)", util > 80 ? "#33ff33" : "#ffb000")}
+                </div>
+                <div className="space-y-6 px-4 md:px-10 w-full">
+                  <div className="flex items-center gap-4 bg-gray-900 p-3 border border-gray-700"><span className="w-32 text-sm text-right font-bold text-cyan-400 pointer-events-none">計畫生產量: {st5Prod}</span><input type="range" min="500" max="2000" value={st5Prod} onChange={e=>{sfx.hover(); setSt5Prod(parseInt(e.target.value))}} onClick={e=>e.stopPropagation()} className="flex-1 accent-cyan-500 cursor-pointer z-20 relative" /></div>
+                  <div className="flex items-center gap-4 bg-gray-900 p-3 border border-gray-700"><span className="w-32 text-sm text-right font-bold text-yellow-500 pointer-events-none">安全庫存: {st5SS}</span><input type="range" min="0" max="1000" value={st5SS} onChange={e=>{sfx.hover(); setSt5SS(parseInt(e.target.value))}} onClick={e=>e.stopPropagation()} className="flex-1 accent-yellow-500 cursor-pointer z-20 relative" /></div>
+                </div>
+                <button onClick={(e)=>{e.stopPropagation(); sfx.click(); setSubStage(6);}} className="mt-8 mx-auto block border border-crt px-8 py-2 hover:bg-crt hover:text-black font-bold z-20 relative">學會看指標了 (下一步)</button>
+              </div>
+            );
+          })()}
+
+          {subStage === 6 && (
+            <div className="w-full text-center bg-black/80 p-6 border border-crt/30 shadow-lg z-20 relative">
+              <div className="grid grid-cols-4 gap-2 text-xs md:text-sm mb-4">
+                <div className="p-2 opacity-50 flex items-center justify-center font-bold text-[10px] md:text-xs bg-gray-900 pointer-events-none">備料 \ 實際需求</div>
+                <div className="p-2 border border-cyan-500 text-cyan-400 bg-cyan-900/20 pointer-events-none">低 (1000)</div><div className="p-2 border border-cyan-500 text-cyan-400 bg-cyan-900/20 pointer-events-none">中 (1500)</div><div className="p-2 border border-cyan-500 text-cyan-400 bg-cyan-900/20 pointer-events-none">高 (2000)</div>
+                
+                <div className="p-2 border border-yellow-500 text-yellow-500 flex items-center justify-center bg-yellow-900/20 pointer-events-none">保守 (1200)</div>
+                <button onClick={(e)=>st6Select(1200, e)} className={"p-4 border transition-all " + (st6Choice===1200?'bg-crt/30 border-crt shadow-[0_0_10px_#ffb000] scale-105':'border-crt/30 hover:bg-crt/20')}>小賺<br/><span className="text-[10px] text-gray-500 mt-1 block pointer-events-none">無庫存</span></button>
+                <button onClick={(e)=>st6Select(1200, e)} className={"p-4 border transition-all " + (st6Choice===1200?'bg-crt/30 border-crt shadow-[0_0_10px_#ffb000] scale-105':'border-crt/30 hover:bg-crt/20')}>缺貨<br/><span className="text-[10px] text-red-500 mt-1 block pointer-events-none">違約金</span></button>
+                <button onClick={(e)=>st6Select(1200, e)} className={"p-4 border transition-all " + (st6Choice===1200?'bg-crt/30 border-crt shadow-[0_0_10px_#ffb000] scale-105':'border-crt/30 hover:bg-crt/20')}>大缺貨<br/><span className="text-[10px] text-red-500 mt-1 block pointer-events-none">信任崩盤</span></button>
+
+                <div className="p-2 border border-yellow-500 text-yellow-500 flex items-center justify-center bg-yellow-900/20 pointer-events-none">中庸 (1500)</div>
+                <button onClick={(e)=>st6Select(1500, e)} className={"p-4 border transition-all " + (st6Choice===1500?'bg-crt/30 border-crt shadow-[0_0_10px_#ffb000] scale-105':'border-crt/30 hover:bg-crt/20')}>積壓<br/><span className="text-[10px] text-gray-500 mt-1 block pointer-events-none">庫存成本</span></button>
+                <button onClick={(e)=>st6Select(1500, e)} className={"p-4 border transition-all " + (st6Choice===1500?'bg-crt/30 border-crt shadow-[0_0_10px_#ffb000] scale-105':'border-crt/30 hover:bg-crt/20')}>完美<br/><span className="text-[10px] text-green-500 mt-1 block pointer-events-none">大賺</span></button>
+                <button onClick={(e)=>st6Select(1500, e)} className={"p-4 border transition-all " + (st6Choice===1500?'bg-crt/30 border-crt shadow-[0_0_10px_#ffb000] scale-105':'border-crt/30 hover:bg-crt/20')}>缺貨<br/><span className="text-[10px] text-red-500 mt-1 block pointer-events-none">小違約</span></button>
+
+                <div className="p-2 border border-yellow-500 text-yellow-500 flex items-center justify-center bg-yellow-900/20 pointer-events-none">積極 (1800)</div>
+                <button onClick={(e)=>st6Select(1800, e)} className={"p-4 border transition-all " + (st6Choice===1800?'bg-crt/30 border-crt shadow-[0_0_10px_#ffb000] scale-105':'border-crt/30 hover:bg-crt/20')}>大滯銷<br/><span className="text-[10px] text-red-500 mt-1 block pointer-events-none">死錢</span></button>
+                <button onClick={(e)=>st6Select(1800, e)} className={"p-4 border transition-all " + (st6Choice===1800?'bg-crt/30 border-crt shadow-[0_0_10px_#ffb000] scale-105':'border-crt/30 hover:bg-crt/20')}>小滯銷<br/><span className="text-[10px] text-gray-500 mt-1 block pointer-events-none">庫存成本</span></button>
+                <button onClick={(e)=>st6Select(1800, e)} className={"p-4 border transition-all " + (st6Choice===1800?'bg-crt/30 border-crt shadow-[0_0_10px_#ffb000] scale-105':'border-crt/30 hover:bg-crt/20')}>發大財<br/><span className="text-[10px] text-green-500 mt-1 block pointer-events-none">包辦全場</span></button>
+              </div>
+            </div>
+          )}
+
+          {subStage === 7 && (
+            <div className="w-full flex flex-col items-center">
+              <div className="w-full flex gap-2 md:gap-4 mb-6">
+                {[0,1,2].map(i => (
+                  <div key={i} className="flex-1 bg-black/90 border border-crt/40 p-3 md:p-4 flex flex-col items-center shadow-lg">
+                    <div className="text-xs md:text-sm font-bold text-cyan-400 mb-1 bg-cyan-900/30 px-2 py-1 w-full text-center pointer-events-none">月 {i+1} 需求</div>
+                    <div className="text-[10px] md:text-xs text-gray-500 mb-4 blur-[1px] pointer-events-none">{st7Demand[i]-200} ~ {st7Demand[i]+200}</div>
+                    <input type="range" min="0" max="2000" step="100" value={st7Plan[i]} onChange={e=>{sfx.hover(); const n=[...st7Plan]; n[i]=parseInt(e.target.value); setSt7Plan(n);}} onClick={e=>e.stopPropagation()} className="w-full accent-crt mb-3 cursor-pointer z-20 relative" />
+                    <div className="text-crt font-bold text-sm bg-[#110c00] border border-crt w-full text-center py-1 pointer-events-none">產量: {st7Plan[i]}</div>
+                  </div>
+                ))}
+              </div>
+              
+              {!st7Result ? (
+                <button onClick={st7Eval} className="bg-crt text-black px-10 py-3 font-bold hover:bg-white transition-colors shadow-[0_0_20px_#ffb000] text-lg z-20 relative">送出沙盤演練 (RUN)</button>
+              ) : (
+                <div className="w-full bg-[#110c00]/90 border-2 border-crt p-6 text-center animate-pulse z-40 relative shadow-[0_0_30px_rgba(255,176,0,0.5)] backdrop-blur-sm">
+                  <div className="text-xl font-bold mb-4 border-b border-crt/50 pb-2 pointer-events-none">沙盤結果分析</div>
+                  <div className="flex justify-center gap-8 mb-6 pointer-events-none">
+                    <div className="bg-black p-4 border border-gray-800"><span className="text-gray-500 text-xs block mb-1">總衍生費用</span><span className={`text-3xl font-bold ${st7Result.cost > 15000 ? 'text-red-500':'text-green-500'}`}>${st7Result.cost.toLocaleString()}</span></div>
+                    <div className="bg-black p-4 border border-gray-800"><span className="text-gray-500 text-xs block mb-1">總缺貨件數</span><span className={`text-3xl font-bold ${st7Result.short > 500 ? 'text-red-500':'text-green-500'}`}>{st7Result.short}</span></div>
+                  </div>
+                  {st7Result.cost < 15000 && st7Result.short < 500 ? (
+                      <button onClick={(e)=>{e.stopPropagation(); sfx.success(); onComplete();}} className="bg-green-600 text-white px-10 py-3 font-bold hover:bg-green-500 shadow-[0_0_20px_#00ff00] text-lg z-20 relative">進入第二章</button>
+                  ) : (
+                      <button onClick={(e)=>{e.stopPropagation(); sfx.click(); setSt7Result(null);}} className="bg-red-900 text-white px-8 py-2 font-bold border border-red-500 hover:bg-red-800 transition-colors z-20 relative">費用/缺貨過高，重新調整</button>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+      <CharacterSprite isTalking={isTyping} name="阿泰師" />
+      <GalgameDialogBox name="阿泰師" dialog={dialog} isTyping={isTyping} />
+    </div>
+  );
+};
+
+/* =======================================================================
+   7. 第二章：權衡的藝術 (Chapter 2)
+======================================================================= */
+const SWOT_ASSETS = [
+  { name: '人力資源', msg: '「阿財伯這種老獅級的師傅，是你的王牌，但也是隨時會罷工的未爆彈。」' },
+  { name: '設施設備', msg: '「那些老爺機台就像老爺車，順的時候很好開，脾氣一來就死給你看。」' },
+  { name: '財務資本', msg: '「現金就是工廠的血液。沒有錢，你的理想連一毛都不值。」' },
+  { name: '顧客品牌', msg: '「信任是紙做的。建立需要十年，毀掉只需要一次遲交。」' },
+  { name: '產品技術', msg: '「我們沒有什麼黑科技，只有把鐵板折得比別人精準的硬功夫。」' },
+  { name: '數據系統', msg: '「你以為買了 ERP 就天下太平？輸入大便，跑出來的還是大便啦。」' }
+];
+
+const ChapterTwo = ({ onComplete }) => {
+  const [subStage, setSubStage] = useState(1);
+  const [dialog, setDialog] = useState("");
+  const [fullText, setFullText] = useState("");
+  const [isTyping, setIsTyping] = useState(false);
+  const typeIntvRef = useRef(null);
+  const callbackRef = useRef(null);
+
+  const typeText = useCallback((text, callback) => {
+    if (!text) return;
+    if (typeIntvRef.current) clearInterval(typeIntvRef.current);
+    setIsTyping(true); setFullText(text); setDialog(""); callbackRef.current = callback || null;
+    let i = 0;
+    typeIntvRef.current = setInterval(() => {
+      i++; setDialog(text.substring(0, i)); if(i % 3 === 0) sfx.typewriter();
+      if (i >= text.length) {
+        clearInterval(typeIntvRef.current); setIsTyping(false); 
+        if (callbackRef.current) { const cb = callbackRef.current; callbackRef.current = null; cb(); }
+      }
+    }, 20);
+  }, []);
+
+  const handleDialogClick = () => {
+    if (isTyping) {
+      if (typeIntvRef.current) clearInterval(typeIntvRef.current);
+      setDialog(fullText); setIsTyping(false);
+      if (callbackRef.current) { const cb = callbackRef.current; callbackRef.current = null; cb(); }
+    }
+  };
+
+  useEffect(() => {
+    if (subStage === 1) typeText("「小子，你現在會看需求、會調產能了。但你知道為什麼我們能把東西做得又快又便宜嗎？這要從兩百年前的工業革命說起。」\n「很久以前，每個師傅做的零件都不一樣。螺絲A鎖不進螺帽B，機器壞了就得整台重做。直到有人說：『為什麼不讓所有零件長得一模一樣？』」");
+    else if (subStage === 2) typeText("「來，考考你。工廠裡有二十種問題每天都在發生，但你一天只有二十四小時。你要先處理哪一個？」\n「將畫面上這些問題，依照嚴重程度(發生次數)從上到下排好，讓我看看你的邏輯。」");
+    else if (subStage === 3) typeText("「你現在管的是鐵皮屋，但鐵皮屋不是孤島。外面的世界，每一分鐘都在改變你工廠的命運。這叫做外部環境分析(PEST)。」\n「法規一改，你的產品可能明天就不能出貨；競爭對手一降價，你的客戶就跑了。試著拉動滑桿，看看這些外部風暴怎麼影響你的脆弱性。」");
+    else if (subStage === 4) typeText("「外面的世界你看過了，現在回頭看看自己。你手上有什麼牌？哪些是王牌，哪些是破洞？」\n「點擊這些內部資產，讓我為你指點迷津。收集完所有底牌後，戰略的核心『SWOT 矩陣』才會現出原形。」");
+    else if (subStage === 5) typeText("「SWOT做完，不是貼在牆上就沒事了。它要變成一連串的選擇——這就是你的競爭策略。」\n「你不可能同時當低成本巨人又當精品工匠。選一條路，然後轉動輪盤，看看你的策略能不能接住市場的挑戰。」");
+    else if (subStage === 6) typeText("「我那個年代的工廠，拼的是誰的機器大、誰的人多。現在不一樣了。現在拼的是『精實生產』。」\n「精實的本質就是消除浪費。看看這張圖，點出三個最明顯的浪費環節，把不生錢的毒瘤拔掉。」");
+    else if (subStage === 7) typeText("「講了這麼多策略、分析、趨勢，最後全部要回到一個最原始的數字：生產力。」\n「生產力不是一個孤立的數字。拉動滑桿，看投入與產出如何決定這間工廠的生與死。」");
+  }, [subStage, typeText]);
+
+  const [paretoItems, setParetoItems] = useState([
+    {id:1, name:'人員請假', v:15}, {id:2, name:'其他雜項', v:20}, {id:3, name:'機台當機', v:45},
+    {id:4, name:'圖面錯誤', v:8}, {id:5, name:'工具遺失', v:5}, {id:6, name:'物料遲到', v:38}
+  ]);
+  const moveItem = (index, dir, e) => {
+    e.stopPropagation(); sfx.hover();
+    const newItems = [...paretoItems];
+    if(dir === -1 && index > 0) [newItems[index-1], newItems[index]] = [newItems[index], newItems[index-1]];
+    else if (dir === 1 && index < newItems.length - 1) [newItems[index+1], newItems[index]] = [newItems[index], newItems[index+1]];
+    setParetoItems(newItems);
+  };
+
+  const [radarVals, setRadarVals] = useState({ econ:50, pol:50, tech:50, comp:50, cust:50, supRisk:50 });
+  const vul = Math.round((radarVals.econ + radarVals.pol + radarVals.tech + radarVals.comp + radarVals.cust + radarVals.supRisk)/6);
+
+  const [swotClicked, setSwotClicked] = useState(new Set());
+  const [swotQuiz, setSwotQuiz] = useState({ active: false, matched: 0 });
+  const [tagsState, setTagsState] = useState([
+    { id: 'S', name: '優勢(S)', placed: null, color: 'cyan' }, { id: 'W', name: '劣勢(W)', placed: null, color: 'red' },
+    { id: 'O', name: '機會(O)', placed: null, color: 'green' }, { id: 'T', name: '威脅(T)', placed: null, color: 'orange' }
+  ]);
+  const [selectedTagId, setSelectedTagId] = useState(null);
+
+  const handleSwotClick = (i, e) => {
+    e.stopPropagation(); if (swotClicked.has(i) || isTyping) return; sfx.hover();
+    const nextSet = new Set(swotClicked).add(i); setSwotClicked(nextSet);
+    if (nextSet.size === 6) {
+      typeText(SWOT_ASSETS[i].msg, () => { setTimeout(() => { typeText("「看見了嗎？外在的環境加上你的底牌。現在，把它們歸位，組成你的 SWOT 矩陣！」", () => { setSwotQuiz(prev => ({ ...prev, active: true })); }); }, 1500); });
+    } else { typeText(SWOT_ASSETS[i].msg); }
+  };
+
+  const handleCellClick = (cellId, e) => {
+    e.stopPropagation();
+    if (selectedTagId) {
+      if (selectedTagId === cellId) {
+         sfx.success(); setTagsState(prev => prev.map(t => t.id === selectedTagId ? {...t, placed: cellId} : t)); setSelectedTagId(null);
+         setSwotQuiz(prev => {
+            const nextMatched = prev.matched + 1;
+            if (nextMatched === 4) { setTimeout(() => { typeText("「完全正確。把這四格印在腦袋裡，它能決定你在市場上的生死。」", () => { setTimeout(() => setSubStage(5), 2000); }); }, 1000); }
+            return { ...prev, matched: nextMatched };
+         });
+      } else { sfx.error(); setSelectedTagId(null); }
+    }
+  };
+
+  const strats = ['低成本巨人', '精品工匠', '敏捷玩家'];
+  const orders = ['大批量標準品', '小批量客製品', '急單特規品'];
+  const [myStrat, setMyStrat] = useState(null);
+  const [curOrder, setCurOrder] = useState(null);
+  const [alignRes, setAlignRes] = useState(null);
+  const spinOrder = (e) => {
+    e.stopPropagation(); if (isTyping) return; sfx.radioTune();
+    const r = Math.floor(Math.random()*3); setCurOrder(r);
+    let msg = "";
+    if (myStrat === r) {
+      setAlignRes('perfect'); sfx.success();
+      if(r===0) msg = "「漂亮！產線全開，規模經濟發威，這單我們賺翻了！」";
+      if(r===1) msg = "「高毛利的客製單！師傅的手藝終於能轉換成白花花的銀子。」";
+      if(r===2) msg = "「急單就是我們的提款機！靈活調度讓客戶乖乖掏出溢價。」";
+    } else {
+      setAlignRes('bad'); sfx.error();
+      if(myStrat===0 && r===1) msg = "「你的產線是為大量生產設計的，現在接小批量客製，光換線時間就吃掉你所有利潤！」";
+      if(myStrat===0 && r===2) msg = "「低成本配置根本沒有多餘產能應付急單，產線大亂，準備付違約金吧！」";
+      if(myStrat===1 && r===0) msg = "「拿高薪的工匠去做便宜的標準品？你這是在用和牛做漢堡肉，虧爆了！」";
+      if(myStrat===1 && r===2) msg = "「精品需要時間雕琢，急單只會逼出粗製濫造的瑕疵品，砸了招牌！」";
+      if(myStrat===2 && r===0) msg = "「敏捷配置的機台成本很高，拿來做低毛利的標準大單，你連折舊費都賺不回來！」";
+      if(myStrat===2 && r===1) msg = "「我們擅長搶時間，但不擅長精雕細琢。客製單的複雜度會把我們的排程卡死！」";
+    }
+    typeText(msg);
+  };
+
+  const [wastes, setWastes] = useState({ trans: false, wait: false, over: false });
+  const [inp, setInp] = useState(100);
+  const [out, setOut] = useState(50);
+  const prod = (out / inp).toFixed(2);
+
+  const colorMap = {
+    cyan: { btnActive: 'border-cyan-400 bg-cyan-500 text-black scale-110', btnInactive: 'border-cyan-500 text-cyan-500 hover:bg-cyan-900/30' },
+    red: { btnActive: 'border-red-400 bg-red-500 text-black scale-110', btnInactive: 'border-red-500 text-red-500 hover:bg-red-900/30' },
+    green: { btnActive: 'border-green-400 bg-green-500 text-black scale-110', btnInactive: 'border-green-500 text-green-500 hover:bg-green-900/30' },
+    orange: { btnActive: 'border-orange-400 bg-orange-500 text-black scale-110', btnInactive: 'border-orange-500 text-orange-500 hover:bg-orange-900/30' }
+  };
+
+  return (
+    <div className="absolute inset-0 bg-[#050505] z-[60] flex flex-col overflow-hidden text-crt font-mono cursor-pointer" onClick={handleDialogClick}>
+      <div className="absolute inset-0 opacity-10 pointer-events-none" style={{ backgroundImage: 'radial-gradient(circle at center, #ff00ff 0%, transparent 80%)' }}></div>
+      <div className="absolute top-4 left-4 text-xs opacity-50 tracking-widest border-l-2 border-[#ff00ff] pl-2 text-[#ff00ff] pointer-events-none">第二章：權衡的藝術<br/>[STAGE {subStage}/7]</div>
+      <button onClick={(e)=>{e.stopPropagation(); sfx.click(); onComplete();}} className="absolute top-4 right-4 text-xs text-gray-500 hover:text-white z-50 border border-gray-700 p-1 px-2 relative">[跳過教學]</button>
+
+      <div className="flex-1 relative flex flex-col items-center justify-center p-4 pb-48 z-10 w-full cursor-default" onClick={e=>e.stopPropagation()}>
+        <div className="w-full max-w-2xl transform -translate-y-8">
+            
+          {subStage === 1 && (
+            <div className="w-full text-center bg-black/80 p-6 border border-[#ff00ff]/30 shadow-[0_0_20px_rgba(255,0,255,0.1)] z-20 relative">
+              <div className="flex justify-center gap-8 mb-8 pointer-events-none">
+                <div className="w-20 h-20 md:w-24 md:h-24 border-4 border-dashed border-[#ff00ff]/50 flex items-center justify-center text-gray-500">標準槽</div>
+                <div className="w-20 h-20 md:w-24 md:h-24 border-4 border-dashed border-[#ff00ff]/50 flex items-center justify-center text-gray-500">標準槽</div>
+                <div className="w-20 h-20 md:w-24 md:h-24 border-4 border-dashed border-[#ff00ff]/50 flex items-center justify-center text-gray-500">標準槽</div>
+              </div>
+              <div className="flex justify-center gap-4">
+                <button onClick={(e)=>{ e.stopPropagation(); sfx.error(); typeText("「塞不進去！這就是手工藝品的悲哀。每個形狀都不同，壞了就只能整台報廢。」"); }} className="p-4 bg-red-900/30 border border-red-500 hover:bg-red-900/60 transition-colors flex gap-2">
+                  <div className="w-8 h-8 bg-red-500 rounded-full"></div>
+                  <div className="w-8 h-8 bg-red-500" style={{clipPath:'polygon(50% 0%, 0% 100%, 100% 100%)'}}></div>
+                  <div className="w-8 h-8 bg-red-500" style={{clipPath:'polygon(20% 0%, 80% 0%, 100% 100%, 0% 100%)'}}></div>
+                </button>
+                <button onClick={(e)=>{ e.stopPropagation(); sfx.success(); setSubStage(2); typeText("「看見了嗎？全部都是一樣的正方形。這就是標準化。它讓大量製造與維修成為可能。這是現代工廠的基石。」"); }} className="p-4 bg-[#ff00ff]/20 border border-[#ff00ff] hover:bg-[#ff00ff]/40 transition-colors flex gap-2">
+                  <div className="w-8 h-8 bg-[#ff00ff]"></div><div className="w-8 h-8 bg-[#ff00ff]"></div><div className="w-8 h-8 bg-[#ff00ff]"></div>
+                </button>
+              </div>
+            </div>
+          )}
+
+          {subStage === 2 && (
+            <div className="w-full max-w-lg mx-auto bg-black/80 p-6 border border-[#ff00ff]/30 shadow-[0_0_20px_rgba(255,0,255,0.1)] z-20 relative">
+              <div className="text-center mb-4 text-[#ff00ff] font-bold pointer-events-none">將問題依「發生次數」由高到低排序</div>
+              <div className="flex flex-col gap-2">
+                {paretoItems.map((item, idx) => (
+                  <div key={item.id} className="flex items-center justify-between bg-gray-900 border border-gray-700 p-2">
+                    <div className="flex gap-2">
+                      <button disabled={idx===0} onClick={(e)=>moveItem(idx, -1, e)} className="px-2 py-1 bg-gray-800 hover:bg-[#ff00ff] hover:text-black disabled:opacity-20 transition-colors">▲</button>
+                      <button disabled={idx===paretoItems.length-1} onClick={(e)=>moveItem(idx, 1, e)} className="px-2 py-1 bg-gray-800 hover:bg-[#ff00ff] hover:text-black disabled:opacity-20 transition-colors">▼</button>
+                    </div>
+                    <div className="flex-1 ml-4 text-[#ffccff] pointer-events-none">{item.name}</div>
+                    <div className="text-[#ff00ff] font-mono font-bold pointer-events-none">{item.v} 次/月</div>
+                  </div>
+                ))}
+              </div>
+              {paretoItems[0].v === 45 && paretoItems[1].v === 38 && paretoItems[2].v === 20 && paretoItems[3].v === 15 && paretoItems[4].v === 8 && paretoItems[5].v === 5 ? (
+                 <button onClick={(e)=>{e.stopPropagation(); sfx.success(); setSubStage(3); typeText("「很好。你看，前面兩三項就佔了將近80%的麻煩。這就是柏拉圖法則。你的精力有限，一定要砸在這些『關鍵少數』上。」");}} className="mt-6 w-full py-3 bg-[#ff00ff] text-black font-bold animate-pulse text-lg">排列正確 (下一步)</button>
+              ) : (<div className="mt-6 text-center text-red-500 text-sm pointer-events-none">排序尚未完成</div>)}
+            </div>
+          )}
+
+          {subStage === 3 && (
+            <div className="w-full flex flex-col md:flex-row gap-6 bg-black/80 p-6 border border-[#ff00ff]/30 shadow-[0_0_20px_rgba(255,0,255,0.1)] items-center">
+              <div className="flex-1 space-y-4 w-full">
+                {['經濟波動', '法規壓力', '科技變遷', '市場競爭', '需求波動', '供應風險'].map((label, i) => {
+                  const keys = ['econ', 'pol', 'tech', 'comp', 'cust', 'supRisk']; const k = keys[i];
+                  return (
+                    <div key={k} className="flex items-center gap-4 text-xs md:text-sm bg-gray-900 p-2 border border-gray-700">
+                      <span className="w-24 text-right text-gray-400 pointer-events-none">{label}</span>
+                      <input type="range" min="0" max="100" value={radarVals[k]} onClick={e=>e.stopPropagation()} onChange={e=>{ sfx.hover(); setRadarVals(p=>({...p, [k]: parseInt(e.target.value)})); }} className="flex-1 accent-[#ff00ff] cursor-pointer z-20 relative" />
+                    </div>
+                  );
+                })}
+              </div>
+              <div className="flex-1 flex flex-col items-center border-t md:border-t-0 md:border-l border-[#ff00ff]/30 pt-6 md:pt-0 md:pl-8 w-full">
+                <div className="text-6xl font-bold mb-2 transition-colors duration-300 pointer-events-none" style={{color: vul > 70 ? '#ff4444' : vul > 40 ? '#ffb000' : '#33ff33'}}>{vul}</div>
+                <div className="text-sm text-gray-400 mb-6 text-center pointer-events-none">綜合脆弱性指數<br/>(Vulnerability)</div>
+                <button onClick={(e)=>{e.stopPropagation(); sfx.success(); setSubStage(4); typeText("「外面的機會和威脅看完了。現在，回頭看看我們自己手上有什麼牌。」");}} className="w-full py-3 bg-[#ff00ff] text-black font-bold hover:bg-white transition-colors text-lg z-20 relative">懂外部影響了 (下一步)</button>
+              </div>
+            </div>
+          )}
+
+          {subStage === 4 && (
+            <div className="w-full flex flex-col items-center bg-black/80 p-6 border border-[#ff00ff]/30 shadow-[0_0_20px_rgba(255,0,255,0.1)] z-20 relative">
+              <div className="grid grid-cols-2 md:grid-cols-3 gap-4 mb-6 w-full">
+                {SWOT_ASSETS.map((item, i) => {
+                  const isClicked = swotClicked.has(i);
+                  return (
+                    <button key={i} onClick={(e)=>handleSwotClick(i, e)} className={`p-4 border transition-all ${isClicked ? 'border-[#ff00ff] bg-[#ff00ff]/20 text-white font-bold' : 'border-gray-600 bg-gray-900 text-gray-400 hover:border-[#ff00ff]/50'}`}>
+                      {item.name} {isClicked && '✓'}
+                    </button>
+                  )
+                })}
+              </div>
+
+              {swotQuiz.active && swotQuiz.matched < 4 && (
+                <div className="w-full mt-2 border border-[#ff00ff] p-4 bg-[#110011] text-center shadow-[0_0_20px_rgba(255,0,255,0.2)]">
+                   <div className="mb-4 text-[#ff00ff] font-bold">點選標籤，然後點擊放入對應的屬性格子</div>
+                   <div className="flex justify-center gap-3 mb-6 flex-wrap">
+                      {tagsState.map(t => !t.placed && (
+                         <button key={t.id} onClick={(e)=>{e.stopPropagation(); sfx.click(); setSelectedTagId(t.id);}} className={"px-4 py-2 border font-bold shadow-md transition-all " + (selectedTagId===t.id ? colorMap[t.color].btnActive : colorMap[t.color].btnInactive)}>{t.name}</button>
+                      ))}
+                   </div>
+                   <div className="grid grid-cols-2 gap-4">
+                      <div onClick={(e)=>handleCellClick('S', e)} className="border border-dashed border-cyan-500/50 p-4 min-h-[80px] flex items-center justify-center cursor-pointer hover:bg-cyan-900/30 transition-colors">
+                        {tagsState.find(t=>t.id==='S').placed ? <span className="text-cyan-400 font-bold text-lg">✓ {tagsState.find(t=>t.id==='S').name}</span> : <span className="text-gray-500 text-sm">內部 + 有利 (例如: 資金/技術)</span>}
+                      </div>
+                      <div onClick={(e)=>handleCellClick('W', e)} className="border border-dashed border-red-500/50 p-4 min-h-[80px] flex items-center justify-center cursor-pointer hover:bg-red-900/30 transition-colors">
+                        {tagsState.find(t=>t.id==='W').placed ? <span className="text-red-400 font-bold text-lg">✓ {tagsState.find(t=>t.id==='W').name}</span> : <span className="text-gray-500 text-sm">內部 + 有害 (例如: 壓力/老化)</span>}
+                      </div>
+                      <div onClick={(e)=>handleCellClick('O', e)} className="border border-dashed border-green-500/50 p-4 min-h-[80px] flex items-center justify-center cursor-pointer hover:bg-green-900/30 transition-colors">
+                        {tagsState.find(t=>t.id==='O').placed ? <span className="text-green-400 font-bold text-lg">✓ {tagsState.find(t=>t.id==='O').name}</span> : <span className="text-gray-500 text-sm">外部 + 有利 (例如: 市場機會)</span>}
+                      </div>
+                      <div onClick={(e)=>handleCellClick('T', e)} className="border border-dashed border-orange-500/50 p-4 min-h-[80px] flex items-center justify-center cursor-pointer hover:bg-orange-900/30 transition-colors">
+                        {tagsState.find(t=>t.id==='T').placed ? <span className="text-orange-400 font-bold text-lg">✓ {tagsState.find(t=>t.id==='T').name}</span> : <span className="text-gray-500 text-sm">外部 + 有害 (例如: 政策打擊)</span>}
+                      </div>
+                   </div>
+                </div>
+              )}
+              {!swotQuiz.active && swotClicked.size < 6 && (<div className="text-gray-500 text-sm animate-pulse pointer-events-none mt-2">點擊收集所有內部資源牌，解鎖 SWOT 演練</div>)}
+            </div>
+          )}
+
+          {subStage === 5 && (
+            <div className="w-full flex flex-col items-center bg-black/80 p-6 border border-[#ff00ff]/30 shadow-[0_0_20px_rgba(255,0,255,0.1)] z-20 relative">
+              <div className="flex flex-col md:flex-row gap-4 mb-6 w-full">
+                {strats.map((s,i) => (
+                  <button key={i} onClick={(e)=>{e.stopPropagation(); sfx.click(); setMyStrat(i); setCurOrder(null); setAlignRes(null);}} className={"flex-1 p-4 border transition-all font-bold text-sm md:text-base " + (myStrat===i ? 'border-[#ff00ff] bg-[#ff00ff]/20 text-[#ff00ff] scale-105 shadow-[0_0_15px_rgba(255,0,255,0.5)]' : 'border-gray-700 bg-gray-900 text-gray-400 hover:border-[#ff00ff]/50')}>{s}</button>
+                ))}
+              </div>
+              <div className="w-full p-6 border border-cyan-500/50 bg-cyan-900/10 text-center flex flex-col items-center justify-center min-h-[160px]">
+                {myStrat === null ? <div className="text-gray-500 animate-pulse pointer-events-none">先在上方選擇你的競爭姿態</div> : (
+                  <>
+                    <button onClick={spinOrder} className="px-8 py-3 bg-cyan-600 text-white font-bold hover:bg-cyan-500 rounded-full mb-4 shadow-[0_0_15px_#00ffff] text-lg pointer-events-auto">接單業務輪盤</button>
+                    {curOrder !== null && (<div className="text-lg mb-2 text-white pointer-events-none">接到訂單：<span className="text-yellow-400 font-bold">{orders[curOrder]}</span></div>)}
+                    {alignRes === 'perfect' && <div className="text-green-400 font-bold animate-pulse text-lg pointer-events-none">策略完美對齊！利潤最大化！</div>}
+                    {alignRes === 'bad' && <div className="text-red-400 font-bold animate-pulse text-lg pointer-events-none">策略違背！隱性成本暴增，準備虧錢。</div>}
+                  </>
+                )}
+              </div>
+              {alignRes === 'perfect' && !isTyping && (<button onClick={(e)=>{e.stopPropagation(); sfx.success(); setSubStage(6); typeText("「很好。選定策略，就必須堅守底線。接下來看看現代工廠必須面對的三大趨勢。」");}} className="mt-6 w-full py-3 bg-[#ff00ff] text-black font-bold hover:bg-white transition-colors text-lg shadow-[0_0_15px_#ff00ff] pointer-events-auto">懂策略對齊了 (下一步)</button>)}
+            </div>
+          )}
+
+          {subStage === 6 && (
+            <div className="w-full flex flex-col items-center bg-black/80 p-6 border border-[#ff00ff]/30 shadow-[0_0_20px_rgba(255,0,255,0.1)] z-20 relative">
+              <div className="text-center text-cyan-400 mb-6 font-bold text-lg pointer-events-none">精實思維挑戰：點出圖中的三大浪費</div>
+              <div className="flex flex-col md:flex-row items-center gap-2 text-sm bg-gray-900 p-4 border border-gray-700 w-full justify-between">
+                 <div className="p-3 border border-dashed border-gray-500 w-full md:w-auto text-center pointer-events-none">原料進廠</div>
+                 <span className="text-gray-600 rotate-90 md:rotate-0 pointer-events-none">→</span>
+                 <button onClick={(e)=>{e.stopPropagation(); sfx.success(); setWastes(p=>({...p,trans:true}))}} className={"p-3 border w-full md:w-auto font-bold transition-colors " + (wastes.trans?'bg-red-900/80 border-red-500 text-white':'border-gray-500 text-gray-400 hover:border-red-400 hover:text-red-400')}>{wastes.trans?'搬運浪費':'廠區間長途搬運'}</button>
+                 <span className="text-gray-600 rotate-90 md:rotate-0 pointer-events-none">→</span>
+                 <div className="p-3 border border-dashed border-gray-500 w-full md:w-auto text-center pointer-events-none">加工區</div>
+                 <span className="text-gray-600 rotate-90 md:rotate-0 pointer-events-none">→</span>
+                 <button onClick={(e)=>{e.stopPropagation(); sfx.success(); setWastes(p=>({...p,wait:true}))}} className={"p-3 border w-full md:w-auto font-bold transition-colors " + (wastes.wait?'bg-red-900/80 border-red-500 text-white':'border-gray-500 text-gray-400 hover:border-red-400 hover:text-red-400')}>{wastes.wait?'等待浪費':'半成品排隊等機台'}</button>
+                 <span className="text-gray-600 rotate-90 md:rotate-0 pointer-events-none">→</span>
+                 <button onClick={(e)=>{e.stopPropagation(); sfx.success(); setWastes(p=>({...p,over:true}))}} className={"p-3 border w-full md:w-auto font-bold transition-colors " + (wastes.over?'bg-red-900/80 border-red-500 text-white':'border-gray-500 text-gray-400 hover:border-red-400 hover:text-red-400')}>{wastes.over?'過量生產':'狂做塞滿倉庫'}</button>
+                 <span className="text-gray-600 rotate-90 md:rotate-0 pointer-events-none">→</span>
+                 <div className="p-3 border border-dashed border-gray-500 w-full md:w-auto text-center pointer-events-none">出貨</div>
+              </div>
+              {wastes.trans && wastes.wait && wastes.over && (<button onClick={(e)=>{e.stopPropagation(); sfx.success(); setSubStage(7); typeText("「抓得好。消除浪費，就是精實的本質。最後，我們來談談決定這間工廠生死的指標：生產力。」");}} className="mt-8 w-full py-3 bg-[#ff00ff] text-black text-lg font-bold hover:bg-white transition-colors animate-pulse shadow-[0_0_15px_#ff00ff]">進入最終節 (下一步)</button>)}
+            </div>
+          )}
+
+          {subStage === 7 && (
+            <div className="w-full flex flex-col items-center bg-black/80 p-6 border border-[#ff00ff]/30 shadow-[0_0_20px_rgba(255,0,255,0.1)] z-20 relative">
+              <div className="text-lg md:text-2xl font-bold text-white mb-6 flex items-center justify-center gap-2 md:gap-4 w-full pointer-events-none">
+                生產力 = <span className="text-cyan-400 border-b-2 border-cyan-400 px-2">產出價值</span> / <span className="text-yellow-500 border-b-2 border-yellow-500 px-2">投入資源</span>
+              </div>
+              <div className="w-full flex flex-col md:flex-row gap-8 items-center bg-gray-900 p-6 border border-gray-700">
+                 <div className="flex-1 space-y-6 w-full">
+                   <div className="flex items-center gap-4"><span className="w-24 text-right text-yellow-500 font-bold pointer-events-none">投入 (In): {inp}</span><input type="range" min="50" max="200" value={inp} onClick={e=>e.stopPropagation()} onChange={e=>{sfx.hover(); setInp(parseInt(e.target.value))}} className="flex-1 accent-yellow-500 cursor-pointer" /></div>
+                   <div className="flex items-center gap-4"><span className="w-24 text-right text-cyan-400 font-bold pointer-events-none">產出 (Out): {out}</span><input type="range" min="10" max="150" value={out} onClick={e=>e.stopPropagation()} onChange={e=>{sfx.hover(); setOut(parseInt(e.target.value))}} className="flex-1 accent-cyan-500 cursor-pointer" /></div>
+                 </div>
+                 <div className="flex-1 flex flex-col items-center justify-center border-t md:border-t-0 md:border-l border-gray-600 pt-6 md:pt-0 md:pl-6 w-full pointer-events-none">
+                   <div className="text-sm text-gray-400 mb-2">當前生產力指數</div>
+                   <div className="text-6xl font-mono font-bold transition-colors" style={{color: prod > 1 ? '#33ff33' : prod < 0.5 ? '#ff4444' : '#ffb000'}}>{prod}</div>
+                 </div>
+              </div>
+              <button onClick={(e)=>{e.stopPropagation(); sfx.success(); onComplete();}} className="mt-8 w-full py-4 bg-[#ff00ff] text-black text-xl font-bold hover:bg-white transition-colors animate-pulse shadow-[0_0_30px_#ff00ff]">完成第二章，進入實戰！</button>
+            </div>
+          )}
+
+        </div>
+      </div>
+      <CharacterSprite isTalking={isTyping} name="阿泰師" />
+      <GalgameDialogBox name="阿泰師" dialog={dialog} isTyping={isTyping} />
+    </div>
+  );
+};
+
+/* =======================================================================
+   8. APP ROOT COMPONENT (狀態樞紐)
+======================================================================= */
+const INITIAL_STATE = {
+  screen: 'boot', day: 1, cash: 250000, 
+  energy: 100, maxEnergy: 100, stress: 10, fatigue: 0,
+  trust: 50, morale: 50, oee: { a: 80, p: 85, q: 90 }, inv: { raw: 3000, fg: 0, safetyStock: 1000 },
+  cans: 0, trait: null, logs: [], radioMsg: "歡迎收聽 FM 88.8 鐵皮之聲。懂 EOQ 才能保住錢包喔。",
+  cardQueue: [], uiEffects: { shake: false, flash: null, glitch: false },
+  collectedTerms: [], showBook: false, bookPage: 0, dlc: { unlocked: false }, showDLC: false
+};
+
+export default function App() {
+  const [state, setState] = useState(INITIAL_STATE);
+  const [bootText, setBootText] = useState('');
+  const [flyingTerms, setFlyingTerms] = useState([]);
+  
+  const timerRef = useRef(null);
+  const logsRef = useRef(null);
+  const bookIconRef = useRef(null);
+  const [drag, setDrag] = useState({ x: 0, y: 0, active: false });
+
+  const triggerEffect = useCallback((type) => {
+    setState(s => ({ ...s, uiEffects: { ...s.uiEffects, [type]: true } }));
+    setTimeout(() => setState(s => ({ ...s, uiEffects: { ...s.uiEffects, [type]: false } })), 300);
+  }, []);
+
+  useEffect(() => { 
+    if (logsRef.current) {
+      logsRef.current.scrollIntoView({ behavior: 'smooth' }); 
+    }
+  }, [state.logs]);
+
+  useEffect(() => {
+    if (state.screen === 'boot') {
+      const lines = [ "TIN_SHACK_OS v7.0 [Ultimate Edition]", "Memory Test: 65536K OK", "Loading Interactive Modules... [OK]", "Radio Receiver FM88.8... [ONLINE]", "SYSTEM_READY." ];
+      let i = 0;
+      const intv = setInterval(() => {
+        if (i < lines.length) { setBootText(p => p + lines[i] + '\n'); sfx.click(); i++; } 
+        else { clearInterval(intv); setTimeout(() => setState(s => ({ ...s, screen: 'menu' })), 1000); }
+      }, 150);
+      return () => clearInterval(intv);
+    }
+  }, [state.screen]);
+
+  useEffect(() => {
+    const activeCardId = state.cardQueue[0] ? state.cardQueue[0].id : null;
+    if (activeCardId && state.screen === 'playing' && !state.showBook && !state.showDLC) {
+      timerRef.current = setInterval(() => {
+        setState(s => {
+          if (!s.cardQueue.length || s.cardQueue[0].id !== activeCardId) return s;
+          const currentCard = s.cardQueue[0];
+          const newTime = currentCard.timeLimit - 1;
+          if (newTime <= 3 && newTime > 0) sfx.hover();
+          if (newTime <= 0) {
+            sfx.error(); triggerEffect('glitch');
+            const res = currentCard.right ? currentCard.right.action(s) : {};
+            return { ...s, ...res, cardQueue: s.cardQueue.slice(1), radioMsg: "【超時強制執行】" + (res.radioMsg || "") };
+          }
+          const updatedCard = { ...currentCard, timeLimit: newTime };
+          return { ...s, cardQueue: [updatedCard, ...s.cardQueue.slice(1)] };
+        });
+      }, 1000);
+      return () => clearInterval(timerRef.current);
+    }
+  }, [state.cardQueue[0]?.id, state.screen, state.showBook, state.showDLC, triggerEffect]);
+
+  useEffect(() => {
+    if (state.screen !== 'playing') return;
+    let endType = null;
+    if (state.cash < 0) endType = 'E_BANKRUPT';
+    else if (state.stress >= 100) endType = 'E_STRESS';
+    else if (state.trust <= 0) endType = 'E_TRUST';
+    else if (state.morale <= 0) endType = 'E_MORALE';
+    else if (state.day > 60) endType = 'V_SURVIVOR';
+
+    if (endType) {
+      sfx.error(); triggerEffect('glitch');
+      setState(s => ({ ...s, screen: 'gameover', radioMsg: ENDINGS[endType] ? ENDINGS[endType].desc : "", activeEnd: endType }));
+    }
+  }, [state.cash, state.stress, state.trust, state.morale, state.day, state.screen, triggerEffect]);
+
+  const startGame = (trait, skipTutorial = false) => {
+    sfx.success(); triggerEffect('flash');
+    setState({
+      ...INITIAL_STATE, screen: skipTutorial ? 'playing' : 'tutorial', trait,
+      energy: trait.stats.e, maxEnergy: trait.stats.maxE, stress: trait.stats.stress,
+      cash: trait.stats.cash, trust: trait.stats.trust, morale: trait.stats.morale,
+      cans: trait.stats.startCans || 0, oee: { a:80, p:85+(trait.stats.startP||0), q:90 },
+      dlc: { unlocked: trait.stats.dlc },
+      logs: [{ id: Date.now(), type: 'sys', text: `>> OS_START. TRAIT:[${trait.name}]` }]
+    });
+  };
+
+  const handleTutorialComplete = () => {
+    setState(s => ({ ...s, screen: 'chapter1', collectedTerms: [...new Set([...s.collectedTerms, '生產系統', '供應鏈', '製造程序'])], logs: [...s.logs, { id: Date.now(), text: '>> 序章完成。進入第一章。', type: 'sys' }] }));
+  };
+
+  const handleChapter1Complete = () => {
+    setState(s => ({ ...s, screen: 'chapter2', maxEnergy: s.maxEnergy + 5, energy: s.energy + 5, cans: s.cans + 1, collectedTerms: [...new Set([...s.collectedTerms, '需求型態', '移動平均', '產能策略', '模型限制', '服務水準', '存貨週轉率'])], logs: [...s.logs, { id: Date.now(), text: '>> 第一章完成。準備進入第二章。', type: 'sys' }] }));
+  };
+
+  const handleChapter2Complete = () => {
+    setState(s => ({ ...s, screen: 'playing', maxEnergy: s.maxEnergy + 10, energy: s.energy + 10, cans: s.cans + 2, collectedTerms: [...new Set([...s.collectedTerms, '標準化與互換性', '柏拉圖法則', '外部環境分析', 'SWOT分析', '競爭策略', '精實生產導論'])], trait: { ...s.trait, name: s.trait.name + ' [策略視野]' }, logs: [...s.logs, { id: Date.now(), text: '>> 第二章完成。獎勵：能量上限+10, 罐頭+2。獲得被動能力：策略視野。進入實戰。', type: 'success' }] }));
+  };
+
+  const handleCollect = useCallback((term, e) => {
+    if (state.collectedTerms.includes(term)) { sfx.click(); setState(s => ({ ...s, showBook: true, bookPage: Object.keys(KNOWLEDGE_BASE).indexOf(term) })); return; }
+    sfx.collect();
+    const rect = e.target.getBoundingClientRect();
+    const targetRect = bookIconRef.current ? bookIconRef.current.getBoundingClientRect() : { left: window.innerWidth - 100, top: window.innerHeight - 100 };
+    const id = Date.now();
+    setFlyingTerms(p => [...p, { id, term, x: rect.left, y: rect.top, tx: targetRect.left, ty: targetRect.top }]);
+    setTimeout(() => {
+      setState(s => ({ ...s, collectedTerms: [...s.collectedTerms, term], logs: [...s.logs.slice(-49), { id: Date.now(), text: `[SYSTEM] 秘笈解鎖：${term}`, type: 'success' }] }));
+      setFlyingTerms(p => p.filter(t => t.id !== id));
+    }, 700);
+  }, [state.collectedTerms]);
+
+  const handlePointerDown = (e) => {
+    if (!state.cardQueue.length) return;
+    try { e.target.setPointerCapture(e.pointerId); } catch(err){}
+    setDrag({ x: 0, y: 0, startX: e.clientX, startY: e.clientY, active: true });
+  };
+  const handlePointerMove = (e) => { if (drag.active) setDrag(p => ({ ...p, x: e.clientX - p.startX, y: e.clientY - p.startY })); };
+  const handlePointerUp = (e) => {
+    if (!drag.active || !state.cardQueue.length) return;
+    try { if(e.target.hasPointerCapture(e.pointerId)) e.target.releasePointerCapture(e.pointerId); } catch(err){}
+    
+    let action = null; const card = state.cardQueue[0];
+    if (drag.x < -100 && card.left) { action = card.left.action; sfx.swipeLeft(); }
+    else if (drag.x > 100 && card.right) { action = card.right.action; sfx.swipeRight(); }
+    else if (drag.y < -100 && card.up) {
+      if (state.energy >= (card.up.reqE || 0) && (!card.up.reqState || card.up.reqState(state))) { action = card.up.action; sfx.swipeUp(); }
+      else { sfx.error(); triggerEffect('shake'); }
+    }
+    
+    setDrag({ x: 0, y: 0, active: false });
+    
+    if (action) {
+      setTimeout(() => triggerEffect('flash'), 0);
+      setState(s => {
+        const res = action(s); if (res.radioMsg) sfx.radioTune();
+        return { ...s, ...res, cardQueue: s.cardQueue.slice(1), logs: [...s.logs.slice(-49), { id: Date.now(), text: `[ACT] 卡片抉擇完畢。`, type: 'sys' }] };
+      });
+    }
+  };
+
+  const storeCard = () => {
+    if (!state.cardQueue.length) return;
+    sfx.click(); setState(s => ({ ...s, stress: s.stress + 5, cardQueue: [...s.cardQueue.slice(1), s.cardQueue[0]] }));
+  };
+
+  const nextTurn = () => {
+    sfx.click();
+    setState(s => {
+      const a = Math.max(0, Math.min(100, s.oee.a)); const p = Math.max(0, Math.min(100, s.oee.p)); const q = Math.max(0, Math.min(100, s.oee.q));
+      const maxProd = Math.floor((a/100) * (p/100) * 2000);
+      const actualProd = Math.max(0, Math.min(maxProd, s.inv.raw));
+      const goodQty = Math.max(0, Math.floor(actualProd * (q/100)));
+      const revenue = goodQty * 65 * (Math.max(0, s.trust)/50);
+      const dailyCost = 35000 + (s.inv.safetyStock * 2);
+      
+      let newQ = [...s.cardQueue];
+      if (Math.random() > 0.3 && newQ.length < 3) {
+        let pool = [...CARD_LIBRARY];
+        if (s.trait.stats.dlc && s.day > 10) pool.push(...DLC_CARDS);
+        newQ.push({ ...pool[Math.floor(Math.random() * pool.length)], id: Date.now() });
+        setTimeout(() => triggerEffect('flash'), 0); sfx.warning();
+      }
+
+      return {
+        ...s, day: s.day + 1, cash: s.cash + revenue - dailyCost, stress: Math.max(0, s.stress - 5),
+        inv: { ...s.inv, raw: s.inv.raw - actualProd, fg: s.inv.fg + goodQty },
+        cardQueue: newQ, radioMsg: (s.day % 4 === 0) ? "氣象預報：颱風即將來襲。安全庫存不夠的工廠，準備吃土吧。" : s.radioMsg,
+        logs: [...s.logs.slice(-49), { id: Date.now(), text: `--- DAY_${s.day+1} START ---`, type:'sys' }]
+      };
+    });
+  };
+
+  const useSkill = (type) => {
+    setState(s => {
+      let nextS = { ...s };
+      if (type === 'cat' && nextS.cans > 0) { nextS.cans--; nextS.energy = nextS.maxEnergy; nextS.stress = 0; sfx.cat(); }
+      else if (type === 'whisby' && nextS.cash >= 5000) { nextS.cash-=5000; nextS.oee.p += 30; nextS.fatigue += 20; sfx.success(); setTimeout(()=>triggerEffect('shake'),0); }
+      else if (type === 'buy_raw' && nextS.cash >= 50000) { nextS.cash-=50000; nextS.inv.raw += 3000; sfx.success(); }
+      else { sfx.error(); return s; }
+      return nextS;
+    });
+  };
+
+  const CRTBar = ({ label, val, max=100, color='var(--crt-ok)' }) => {
+    const p = Math.max(0, Math.min(100, (val/max)*100));
+    const isWarn = p < 25 && color === 'var(--crt-ok)';
+    const bgColor = isWarn ? 'var(--crt-alert)' : color;
+    return (
+      <div className="mb-2 text-[10px] md:text-xs">
+        <div className="flex justify-between mb-0.5"><span className={isWarn?'animate-pulse text-red-500':''}>{label}</span><span className="font-mono">{Math.round(val)}</span></div>
+        <div className="w-full bg-[#111] border border-[#333] h-2 p-[1px]"><div className="h-full transition-all duration-300" style={{ width: `${p}%`, background: bgColor, boxShadow: `0 0 5px ${bgColor}` }}></div></div>
+      </div>
+    );
+  };
+
+  return (
+    <div className={"theme-amber bg-crt text-crt min-h-screen overflow-hidden select-none relative " + (state.uiEffects.shake?'shake-effect ':'') + (state.uiEffects.glitch?'glitch-effect':'')}>
+      <style>{customStyles}</style>
+      <div className="crt-overlay"></div><div className="crt-scanline"></div>
+
+      {flyingTerms.map(t => (<div key={t.id} className="fly-anim" style={{ left: t.x, top: t.y, transform: `translate(${t.tx - t.x}px, ${t.ty - t.y}px) scale(0.1)`, opacity: 0 }}>{t.term}</div>))}
+
+      {state.screen === 'boot' && <div className="p-8 whitespace-pre-wrap">{bootText}</div>}
+
+      {state.screen === 'menu' && (
+        <div className="h-screen flex flex-col items-center justify-center p-4 z-10 relative">
+          <div className="text-center mb-8">
+            <h1 className="text-4xl md:text-6xl font-bold tracking-widest text-crt drop-shadow-[0_0_15px_rgba(255,176,0,0.8)] mb-2">TIN_SHACK_OS</h1>
+            <p className="tracking-widest opacity-80 text-sm bg-crt text-black inline-block px-2 font-bold mt-2">生管求生：終極教學完整版 v7.0</p>
+          </div>
+          <div className="w-full max-w-4xl border-2 border-crt bg-black/80 p-6 shadow-[0_0_30px_rgba(255,176,0,0.2)]">
+            <h2 className="text-xl mb-4 border-b border-crt/50 pb-2 flex items-center justify-between"><span className="flex items-center gap-2"><Cpu/> 選擇生管天賦 [SELECT_TRAIT]</span><span className="text-xs text-gray-500 font-normal">* 點擊天賦自動進入教學</span></h2>
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+              {TRAITS.map(t => (
+                <div key={t.id} className="flex flex-col h-full border border-crt/30 hover:border-crt transition-colors group bg-black/50">
+                  <div className="p-4 flex-1"><div className="font-bold text-lg text-crt group-hover:text-white transition-colors">{t.name}</div><div className="text-xs mt-2 opacity-70 leading-relaxed">{t.desc}</div></div>
+                  <div className="flex border-t border-crt/30">
+                    <button onMouseEnter={sfx.hover} onClick={() => startGame(t, false)} className="flex-1 py-2 text-xs font-bold hover:bg-crt hover:text-black border-r border-crt/30 transition-colors">完整模式</button>
+                    <button onMouseEnter={sfx.hover} onClick={() => startGame(t, true)} className="flex-1 py-2 text-xs text-gray-500 hover:bg-gray-800 hover:text-white transition-colors">跳過教學</button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {state.screen === 'tutorial' && <TutorialChapter onComplete={handleTutorialComplete} />}
+      {state.screen === 'chapter1' && <ChapterOne onComplete={handleChapter1Complete} />}
+      {state.screen === 'chapter2' && <ChapterTwo onComplete={handleChapter2Complete} />}
+
+      {state.screen === 'playing' && (
+        <div className="h-screen p-2 md:p-4 flex flex-col gap-3 max-w-[1800px] mx-auto relative z-10">
+          <header className="flex flex-col md:flex-row gap-3 h-auto md:h-24">
+            <div className="flex-1 border-crt p-3 bg-black/60 flex justify-between items-center shadow-lg">
+              <div>
+                <div className="text-2xl font-bold flex items-center gap-2"><Terminal size={24}/> DAY_{String(state.day).padStart(3, '0')}</div>
+                <div className="text-xs opacity-70 mt-1 flex gap-4"><span>CASH: <span className={state.cash<50000?'text-red-500 animate-pulse':'text-[#33ff33]'}>${state.cash.toLocaleString()}</span></span><span>TRAIT: {state.trait.name}</span></div>
+              </div>
+              <button onMouseEnter={sfx.hover} onClick={nextTurn} disabled={state.cardQueue.length > 0} className="bg-crt text-black px-6 py-2 font-bold border-2 border-crt hover:bg-white transition-colors disabled:opacity-30 flex items-center gap-2">NEXT <FastForward size={16}/></button>
+            </div>
+            <div className="flex-[2] border-crt p-3 bg-black/60 flex items-center gap-4 relative overflow-hidden shadow-lg">
+              <div className="flex flex-col items-center text-[#00d8ff] min-w-[70px]"><Radio size={28} className={state.cardQueue.length ? 'animate-pulse' : ''}/><span className="text-[10px] font-bold mt-1">FM 88.8</span></div>
+              <div className="flex-1 border-l border-crt/30 pl-4 h-full flex flex-col justify-center">
+                <div className="text-[9px] text-[#00d8ff] mb-1 flex items-center gap-2"><span>[LIVE] 鐵皮之聲廣播</span><div className="flex items-end h-3"><span className="eq-bar"/><span className="eq-bar"/><span className="eq-bar"/></div></div>
+                <div className="text-sm md:text-base text-cyan-100 leading-tight">「<KeywordText text={state.radioMsg} onCollect={handleCollect} collectedTerms={state.collectedTerms}/>」</div>
+              </div>
+            </div>
+          </header>
+
+          <div className="flex-1 flex flex-col md:flex-row gap-3 min-h-0">
+            <div className="flex-[2] flex flex-col gap-3 min-h-0">
+              <div className="flex-1 border-crt p-4 bg-black/60 overflow-y-auto">
+                <h3 className="text-xs font-bold mb-3 border-b border-crt/30 pb-1 flex justify-between"><span><Activity size={14} className="inline mr-1"/>OEE_METRICS</span><span className="text-[#33ff33]">{Math.max(0, Math.round((state.oee.a*state.oee.p*state.oee.q)/10000))}%</span></h3>
+                <CRTBar label={<KeywordText text="可用率" onCollect={handleCollect} collectedTerms={state.collectedTerms}/>} val={state.oee.a} />
+                <CRTBar label={<KeywordText text="表現" onCollect={handleCollect} collectedTerms={state.collectedTerms}/>} val={state.oee.p} />
+                <CRTBar label={<KeywordText text="良率" onCollect={handleCollect} collectedTerms={state.collectedTerms}/>} val={state.oee.q} />
+                <h3 className="text-xs font-bold mt-6 mb-3 border-b border-crt/30 pb-1 flex items-center"><Handshake size={14} className="inline mr-1"/>REPUTATION</h3>
+                <CRTBar label="客戶信任 (TRT)" val={state.trust} color="#00d8ff" />
+                <CRTBar label="員工士氣 (MRL)" val={state.morale} color="#ff00ff" />
+              </div>
+              <div className="flex-1 border-crt p-4 bg-black/60 flex flex-col">
+                <h3 className="text-xs font-bold mb-3 border-b border-crt/30 pb-1"><Package size={14} className="inline mr-1"/>INVENTORY</h3>
+                <div className="text-xs mb-2 flex justify-between"><span>RAW_MAT:</span> <span className="text-red-400">{state.inv.raw}</span></div>
+                <div className="text-xs mb-4 flex justify-between"><span>FIN_GOOD (<KeywordText text="ATP" onCollect={handleCollect} collectedTerms={state.collectedTerms}/>):</span> <span className="text-[#33ff33]">{state.inv.fg}</span></div>
+                <div className="mt-auto border border-crt/20 p-2 bg-black">
+                  <div className="flex justify-between text-[10px] text-gray-400 mb-1"><span><KeywordText text="安全庫存" onCollect={handleCollect} collectedTerms={state.collectedTerms}/>_LVL</span><span className="text-crt">{state.inv.safetyStock}</span></div>
+                  <input type="range" min="0" max="5000" step="500" value={state.inv.safetyStock} onChange={e=>{ sfx.hover(); setState(s=>({...s,inv:{...s.inv,safetyStock:parseInt(e.target.value)}})); }} className="w-full accent-crt h-1 bg-gray-800 outline-none" />
+                  <div className="text-[8px] text-right mt-1 opacity-50">HOLD_COST: ${state.inv.safetyStock*2}/D</div>
+                </div>
+              </div>
+            </div>
+
+            <div className="flex-[4] border-crt bg-black/60 relative flex items-center justify-center overflow-hidden">
+              <div className="absolute top-2 right-2 flex gap-1 flex-col pointer-events-none">
+                {state.cardQueue.slice(1).map((c) => (
+                  <div key={c.id} className="w-16 p-1 border border-crt/50 bg-[#111] opacity-50 text-[10px] text-center flex items-center justify-between"><span>PENDING</span><span className="text-red-500 font-bold">{c.timeLimit}s</span></div>
+                ))}
+              </div>
+              {state.cardQueue.length === 0 ? (
+                <div className="text-center opacity-30 flex flex-col items-center"><CheckSquare size={48} className="mb-2"/><div className="text-sm tracking-widest">ALL_CLEAR</div></div>
+              ) : (
+                <div 
+                  onPointerDown={handlePointerDown} onPointerMove={handlePointerMove} onPointerUp={handlePointerUp} onPointerLeave={handlePointerUp}
+                  className="w-full max-w-sm aspect-[3/4] bg-[#0a0700] border-2 border-crt shadow-[0_0_40px_rgba(255,176,0,0.15)] flex flex-col items-center p-6 text-center cursor-grab active:cursor-grabbing relative z-20"
+                  style={{ transform: drag.active ? `translate(${drag.x}px, ${drag.y}px) rotate(${drag.x * 0.05}deg)` : 'translate(0,0) rotate(0)', transition: drag.active ? 'none' : 'transform 0.2s cubic-bezier(0.2, 0.8, 0.2, 1)' }}
+                >
+                  <div className="absolute top-0 inset-x-0 h-1 bg-gray-800"><div className="h-full bg-red-500 transition-all duration-1000" style={{width:`${(state.cardQueue[0].timeLimit/30)*100}%`}}></div></div>
+                  <div className="absolute top-3 right-3 text-red-500 font-mono text-lg flex items-center gap-1 border border-red-500/50 px-2 bg-red-900/20"><Clock size={16}/> {state.cardQueue[0].timeLimit}</div>
+                  <div className="mt-8 mb-4 drop-shadow-[0_0_10px_rgba(255,176,0,0.8)]">{state.cardQueue[0].icon}</div>
+                  <h2 className="text-xl font-bold mb-6 text-white">{state.cardQueue[0].title}</h2>
+                  <p className="text-sm text-gray-300 leading-relaxed pointer-events-none"><KeywordText text={state.cardQueue[0].desc} onCollect={handleCollect} collectedTerms={state.collectedTerms}/></p>
+                  <div className="absolute inset-x-0 bottom-12 flex justify-between px-4 pointer-events-none font-bold text-xs">
+                    <span className={`text-crt transition-opacity ${drag.x < -50 ? 'opacity-100 scale-110' : 'opacity-0'}`}><CornerUpLeft size={16} className="inline mr-1"/> {state.cardQueue[0].left.label}</span>
+                    {state.cardQueue[0].up && <span className={`text-[#00d8ff] absolute left-1/2 -translate-x-1/2 -top-16 flex flex-col items-center transition-opacity ${drag.y < -50 && Math.abs(drag.x) < 50 ? 'opacity-100 scale-110' : 'opacity-0'}`}><ArrowUpCircle size={16}/>{state.cardQueue[0].up.label}</span>}
+                    <span className={`text-crt transition-opacity ${drag.x > 50 ? 'opacity-100 scale-110' : 'opacity-0'}`}>{state.cardQueue[0].right.label} <CornerUpRight size={16} className="inline ml-1"/></span>
+                  </div>
+                  <div className="absolute bottom-2 text-[9px] opacity-40 hover:opacity-100 cursor-pointer pointer-events-auto border-b border-crt/50" onClick={storeCard}>先放旁邊 (長按裝死)</div>
+                </div>
+              )}
+            </div>
+
+            <div className="flex-[2] flex flex-col gap-3 min-h-0">
+              <div className="border-crt p-3 bg-black/60">
+                <CRTBar label="社交能量 (ENG)" val={state.energy} max={state.maxEnergy} color="#33ff33" />
+                <CRTBar label="精神壓力 (STR)" val={state.stress} color="#ff4444" />
+              </div>
+              <div className="flex-1 border-crt p-3 bg-black/60 flex flex-col gap-2">
+                <div className="text-[10px] opacity-70 border-b border-crt/30 pb-1 flex justify-between"><span>COMMANDS</span><span>CAN:{state.cans}</span></div>
+                <div className="grid grid-cols-2 gap-2 text-[10px]">
+                  <button onMouseEnter={sfx.hover} onClick={()=>useSkill('whisby')} className="border border-[#ff8800] text-[#ff8800] p-2 hover:bg-[#ff8800] hover:text-black transition-colors">買維士比 (-$5k)</button>
+                  <button onMouseEnter={sfx.hover} onClick={()=>useSkill('buy_raw')} className="border border-[#00d8ff] text-[#00d8ff] p-2 hover:bg-[#00d8ff] hover:text-black transition-colors">叫料 (-$50k)</button>
+                  <button onMouseEnter={sfx.hover} onClick={()=>useSkill('cat')} className="col-span-2 border border-purple-400 text-purple-400 p-2 hover:bg-purple-400 hover:text-black flex justify-center items-center gap-2 transition-colors"><Cat size={14}/> 嚕貓 (滿血恢復)</button>
+                </div>
+                <div className="flex-1 mt-2 border border-crt/20 p-2 overflow-y-auto text-[9px] opacity-70 bg-[#000]">
+                  {state.logs.map(l => <div key={l.id} className="mb-0.5"><span className="opacity-50">[{new Date(l.id).toISOString().substring(14,19)}]</span> {l.text}</div>)}
+                  <div ref={logsRef}/>
+                </div>
+                {state.dlc.unlocked && (
+                  <button onClick={()=>{ sfx.click(); setState(s=>({...s, showDLC: true})); }} className="mt-2 border border-[#00ffff] bg-[#00ffff]/10 text-[#00ffff] p-2 font-bold hover:bg-[#00ffff]/30 flex items-center justify-center gap-2 transition-colors">
+                    <Cpu size={14}/> 啟動可靠度終端
+                  </button>
+                )}
+                <button ref={bookIconRef} onClick={()=>{ sfx.click(); setState(s=>({...s, showBook: true})); }} className="mt-2 border-crt bg-crt text-black p-2 font-bold hover:bg-white flex items-center justify-center gap-2 transition-colors">
+                  <Book size={14}/> 阿泰師的工寮秘笈 ({state.collectedTerms.length})
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {state.showBook && <SecretManual state={state} onClose={()=>setState(s=>({...s, showBook: false}))} onPageChange={(p)=>setState(s=>({...s, bookPage: p}))} />}
+      {state.showDLC && <ReliabilityTool state={state} onClose={()=>setState(s=>({...s, showDLC: false}))} />}
+
+      {state.screen === 'gameover' && (
+        <div className="fixed inset-0 z-[200] bg-black flex items-center justify-center p-4">
+          <div className="border-2 border-red-600 p-8 max-w-2xl w-full bg-[#110000] text-center shadow-[0_0_50px_rgba(255,0,0,0.4)]">
+            <ShieldAlert size={64} className="text-red-500 mx-auto mb-6 animate-pulse"/>
+            <h1 className="text-4xl font-bold text-red-500 mb-2">SYSTEM_TERMINATED</h1>
+            <h2 className="text-xl text-white mb-6">結局：{ENDINGS[state.activeEnd]?.title}</h2>
+            <p className="text-red-400 text-sm mb-8 leading-relaxed border-t border-b border-red-900/50 py-4">{ENDINGS[state.activeEnd]?.desc}</p>
+            <div className="grid grid-cols-3 gap-4 text-xs text-gray-400 mb-8 bg-black p-4 border border-red-900/30">
+              <div>生存天數<br/><span className="text-xl text-white">{state.day}</span></div>
+              <div>最終現金<br/><span className="text-xl text-white">${state.cash.toLocaleString()}</span></div>
+              <div>秘笈收集<br/><span className="text-xl text-[#ffb000]">{state.collectedTerms.length}</span></div>
+            </div>
+            <button onClick={() => { sfx.click(); setState(INITIAL_STATE); }} className="bg-red-600 text-white px-8 py-3 font-bold tracking-widest hover:bg-red-500 transition-colors shadow-[0_0_15px_rgba(255,0,0,0.5)]">REBOOT_OS</button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
